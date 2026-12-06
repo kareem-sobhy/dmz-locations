@@ -1,31 +1,71 @@
 rules_version = '2';
 
-// DMZ Locations — who can do what.
-// Anyone with the app link can VIEW areas and locations.
-// Only the Google accounts listed in isEditor() can ADD / EDIT / DELETE.
-// Keep this list the same as ADMIN_EMAILS in js/firebase-config.js.
+// DMZ Locations v2 — who can do what. The app hides buttons the same way, but THESE rules are
+// the real protection: a viewer cannot write anything even with a hacked app.
+//
+// Roles live in users/{uid}.role: admin, supervisor, technician, viewer.
+// What each role may do is the matrix in settings/permissions (edited in the Dashboard);
+// defaults() below is used for anything the matrix does not say. Admin can always do everything.
+// Bootstrap: the Google accounts in bootstrapAdmin() become admin on first sign-in.
+// Keep that list the same as ADMIN_EMAILS in js/firebase-config.js.
+//
+// Re-publish after every change: Firebase console ▸ Firestore ▸ Rules ▸ paste ▸ Publish.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isEditor() {
-      return request.auth != null
+    /* ---------------- who is asking ---------------- */
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function userPath(id) { return /databases/$(database)/documents/users/$(id); }
+    function hasProfile() { return signedIn() && exists(userPath(uid())); }
+    function me() { return get(userPath(uid())).data; }
+    function active() { return hasProfile() && me().active == true && me().get('replacedBy', '') == ''; }
+    function role() { return active() ? me().role : 'public'; }
+    function isAdmin() { return role() == 'admin'; }
+
+    function bootstrapAdmin() {
+      return signedIn()
         && request.auth.token.email_verified == true
         && request.auth.token.email.lower() in [
           'astronicinstrumentationvalue@gmail.com'
-          // , 'teammate@gmail.com'
+          // , 'second.admin@gmail.com'
         ];
     }
 
-    function validArea() {
-      let d = request.resource.data;
+    /* ---------------- permissions matrix ---------------- */
+    function defaults() {
+      return {
+        'supervisor': { 'viewReport': true, 'editReport': true, 'editColumns': false, 'manageAreas': false, 'createTicket': true, 'assignTicket': true, 'closeTicket': true, 'comment': true, 'viewAllTickets': true, 'planRoutes': true, 'export': true, 'manageUsers': false },
+        'technician': { 'viewReport': true, 'editReport': false, 'editColumns': false, 'manageAreas': false, 'createTicket': false, 'assignTicket': false, 'closeTicket': false, 'comment': true, 'viewAllTickets': false, 'planRoutes': true, 'export': false, 'manageUsers': false },
+        'viewer': { 'viewReport': true, 'editReport': false, 'editColumns': false, 'manageAreas': false, 'createTicket': false, 'assignTicket': false, 'closeTicket': false, 'comment': false, 'viewAllTickets': true, 'planRoutes': false, 'export': false, 'manageUsers': false }
+      };
+    }
+    function matrix() {
+      let p = /databases/$(database)/documents/settings/permissions;
+      return exists(p) ? get(p).data : {};
+    }
+    function can(perm) {
+      let r = role();
+      let m = matrix();
+      return r == 'admin'
+        || (r in defaults() && perm != 'manageUsers'
+            && ((r in m && perm in m[r]) ? m[r][perm] == true : defaults()[r][perm] == true));
+    }
+    function publicView() {
+      let p = /databases/$(database)/documents/settings/app;
+      return !exists(p) || get(p).data.get('publicView', true) != false;
+    }
+    // Report (areas, rooms, columns): team members by role, everyone else only while public view is on.
+    function canReadReport() { return active() ? can('viewReport') : publicView(); }
+
+    /* ---------------- shapes ---------------- */
+    function validArea(d) {
       return d.name is string && d.name.size() > 0 && d.name.size() <= 80
         && d.color is string && d.color.matches('^#[0-9a-fA-F]{6}$');
     }
-
-    function validLocation() {
-      let d = request.resource.data;
-      return d.name is string && d.name.size() > 0 && d.name.size() <= 120
+    function validLocation(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 160
         && d.areaId is string
         && (!('address' in d) || (d.address is string && d.address.size() <= 200))
         && (d.lat == null || (d.lat is number && d.lat >= -90 && d.lat <= 90))
@@ -34,31 +74,174 @@ service cloud.firestore {
         && (!('maint' in d) || d.maint == null || d.maint is map)
         && (!('maintLog' in d) || (d.maintLog is list && d.maintLog.size() <= 50));
     }
-
-    // settings/columns: { columns: [{id, label}], labels: {builtInKey: header}, hidden: [builtInKey] }
-    function validSettings() {
-      let d = request.resource.data;
+    function validColumns(d) {
       return (!('columns' in d) || (d.columns is list && d.columns.size() <= 120))
         && (!('labels' in d) || (d.labels is map && d.labels.size() <= 10))
         && (!('hidden' in d) || (d.hidden is list && d.hidden.size() <= 10));
     }
+    function validUser(d) {
+      return d.name is string && d.name.size() <= 80
+        && d.role in ['admin', 'supervisor', 'technician', 'viewer']
+        && d.active is bool
+        && (!('signature' in d) || (d.signature is string && d.signature.size() <= 30000))
+        && (!('phone' in d) || (d.phone is string && d.phone.size() <= 40))
+        && (!('title' in d) || (d.title is string && d.title.size() <= 80));
+    }
+    function validTicket(d) {
+      return d.title is string && d.title.size() > 0 && d.title.size() <= 120
+        && d.roomId is string && d.roomId.size() > 0
+        && d.number is string && d.number.matches('^DMZ-[0-9]{4,}$')
+        && d.status in ['open', 'assigned', 'progress', 'waiting', 'done', 'closed', 'cancelled']
+        && d.priority in ['high', 'medium', 'low']
+        && d.category in ['router', 'power', 'pipe', 'meter', 'civil', 'other']
+        && d.assignees is list && d.assignees.size() <= 10
+        && d.requirements is list && d.requirements.size() <= 50
+        && (!('description' in d) || (d.description is string && d.description.size() <= 4000));
+    }
+    function isClosed(s) { return s in ['closed', 'cancelled']; }
 
+    /* ---------------- users and usernames ---------------- */
+    match /users/{userId} {
+      allow read: if signedIn() && (userId == uid() || active());
+      // First sign-in: bootstrap admins become admin; anyone else waits as an inactive viewer.
+      allow create: if signedIn() && userId == uid() && validUser(request.resource.data)
+                    && (bootstrapAdmin()
+                        ? (request.resource.data.role == 'admin' && request.resource.data.active == true)
+                        : (request.resource.data.role == 'viewer' && request.resource.data.active == false))
+                 || isAdmin() && validUser(request.resource.data);
+      // Users edit only their own profile fields; mustChangePassword can only be switched off.
+      function ownFieldsOnly() {
+        let keys = request.resource.data.diff(resource.data).affectedKeys();
+        return keys.hasOnly(['name', 'phone', 'title', 'signature', 'lastLoginAt', 'mustChangePassword'])
+          && (!keys.hasAny(['mustChangePassword']) || request.resource.data.mustChangePassword == false);
+      }
+      allow update: if (isAdmin() && validUser(request.resource.data))
+                 || (signedIn() && userId == uid() && validUser(request.resource.data) && ownFieldsOnly());
+      allow delete: if false;
+    }
+    // username -> sign-in address. Looked up before sign-in, so single gets are public; listing is not.
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && request.resource.data.uid is string;
+      allow delete: if isAdmin();
+    }
+
+    /* ---------------- settings ---------------- */
     match /settings/{id} {
-      allow read: if true;
-      allow create, update: if isEditor() && validSettings();
-      allow delete: if isEditor();
+      allow read: if id in ['app', 'permissions']
+                  || (id == 'columns' && canReadReport())
+                  || (id == 'private' && active() && (can('planRoutes') || isAdmin()));
+      allow write: if (id == 'columns' && can('editColumns') && validColumns(request.resource.data))
+                   || (id in ['app', 'permissions', 'private'] && isAdmin());
     }
 
+    /* ---------------- report ---------------- */
     match /areas/{id} {
-      allow read: if true;
-      allow create, update: if isEditor() && validArea();
-      allow delete: if isEditor();
+      allow read: if canReadReport();
+      allow create, update: if can('manageAreas') && validArea(request.resource.data);
+      allow delete: if can('manageAreas');
+    }
+    match /locations/{id} {
+      allow read: if canReadReport();
+      allow create, update: if can('editReport') && validLocation(request.resource.data);
+      allow delete: if can('editReport');
     }
 
-    match /locations/{id} {
-      allow read: if true;
-      allow create, update: if isEditor() && validLocation();
-      allow delete: if isEditor();
+    /* ---------------- tickets ---------------- */
+    match /counters/tickets {
+      allow read: if active();
+      // Numbers only go up, a little at a time (one ticket, or a batch when old items are moved).
+      allow create: if (can('createTicket') || isAdmin()) && request.resource.data.next is int
+                    && request.resource.data.next >= 1 && request.resource.data.next <= 1000;
+      allow update: if (can('createTicket') || isAdmin()) && request.resource.data.next is int
+                    && request.resource.data.next > resource.data.next
+                    && request.resource.data.next <= resource.data.next + 500;
+    }
+
+    match /tickets/{tid} {
+      function canSee(d) { return active() && (can('viewAllTickets') || uid() in d.assignees); }
+      function manager() { return can('createTicket') || can('assignTicket') || can('closeTicket'); }
+      function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+      allow read: if canSee(resource.data);
+      allow create: if can('createTicket') && validTicket(request.resource.data)
+                    && request.resource.data.createdBy == uid()
+                    && request.resource.data.createdAt == request.time
+                    && (request.resource.data.assignees.size() == 0 || can('assignTicket'))
+                    && (!isClosed(request.resource.data.status) || isAdmin());
+      function keepsIdentity() {
+        return !changed().hasAny(['number', 'createdBy', 'createdAt'])
+          && (!changed().hasAny(['roomId', 'areaId']) || manager());
+      }
+      // supervisors / admins: assigning needs assignTicket; closing, cancelling or reopening needs closeTicket
+      function managerUpdate() {
+        return manager()
+          && (!changed().hasAny(['assignees']) || can('assignTicket'))
+          && (!isClosed(resource.data.status) || can('closeTicket'))
+          && (!isClosed(request.resource.data.status) || request.resource.data.status == resource.data.status || can('closeTicket'));
+      }
+      // the assigned technician: status (in progress / waiting / done) and requirement ticks only
+      function techUpdate() {
+        return can('comment') && uid() in resource.data.assignees
+          && !isClosed(resource.data.status)
+          && changed().hasOnly(['status', 'requirements', 'updatedAt', 'updatedBy'])
+          && (request.resource.data.status == resource.data.status
+              || request.resource.data.status in ['progress', 'waiting', 'done'])
+          && request.resource.data.requirements.size() == resource.data.requirements.size();
+      }
+      allow update: if active() && validTicket(request.resource.data)
+                    && request.resource.data.updatedBy == uid()
+                    && keepsIdentity()
+                    && (managerUpdate() || techUpdate());
+      allow delete: if isAdmin();
+
+      // Status history: append only, and it must match the ticket after the write.
+      match /events/{eid} {
+        allow read: if canSee(get(/databases/$(database)/documents/tickets/$(tid)).data);
+        allow create: if active() && request.resource.data.by == uid()
+                      && request.resource.data.from != request.resource.data.to
+                      && request.resource.data.at == request.time
+                      && request.resource.data.to == getAfter(/databases/$(database)/documents/tickets/$(tid)).data.status
+                      && (exists(/databases/$(database)/documents/tickets/$(tid))
+                          ? request.resource.data.from == get(/databases/$(database)/documents/tickets/$(tid)).data.status
+                          : request.resource.data.from == '');
+        allow update, delete: if false;
+      }
+
+      // Comments: author edits for 15 minutes; admins can hide (leaves a stub); nobody deletes.
+      match /comments/{cid} {
+        function ticket() { return get(/databases/$(database)/documents/tickets/$(tid)).data; }
+        allow read: if canSee(ticket());
+        allow create: if can('comment') && canSee(ticket())
+                      && request.resource.data.authorUid == uid()
+                      && request.resource.data.createdAt == request.time
+                      && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+                      && request.resource.data.hidden == false
+                      && (!('visitAt' in request.resource.data) || request.resource.data.visitAt <= request.time + duration.value(1, 'h'))
+                      && (!('status' in request.resource.data)
+                          || request.resource.data.status.to == getAfter(/databases/$(database)/documents/tickets/$(tid)).data.status)
+                      && (!('ticked' in request.resource.data) || request.resource.data.ticked.size() <= 50);
+        allow update: if (active() && resource.data.authorUid == uid() && resource.data.hidden == false
+                          && request.time < resource.data.createdAt + duration.value(15, 'm')
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+                          && request.resource.data.text is string && request.resource.data.text.size() > 0
+                          && request.resource.data.text.size() <= 4000
+                          && request.resource.data.editedAt == request.time)
+                      || (isAdmin()
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden', 'text', 'hiddenBy', 'hiddenAt'])
+                          && request.resource.data.hidden == true && request.resource.data.text == '');
+        allow delete: if false;
+      }
+    }
+
+    /* ---------------- routes: routes/{date}_{uid} ---------------- */
+    match /routes/{rid} {
+      allow read: if active() && (rid.matches('.*_' + uid() + '$') || can('assignTicket'));
+      allow write: if can('planRoutes')
+                   && rid == request.resource.data.date + '_' + request.resource.data.uid
+                   && (request.resource.data.uid == uid() || can('assignTicket'))
+                   && request.resource.data.stops is list && request.resource.data.stops.size() <= 60;
     }
   }
 }

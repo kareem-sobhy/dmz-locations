@@ -6,8 +6,8 @@
 //
 //  To share your points with everyone, follow README.md:
 //   1. Create a free Firebase project and paste its config below.
-//   2. Put your Google email(s) in ADMIN_EMAILS (people allowed to edit).
-//   3. Put the same email(s) in firestore.rules.
+//   2. Put your Google email(s) in ADMIN_EMAILS (they become admin on first sign-in).
+//   3. Put the same email(s) in bootstrapAdmin() in firestore.rules.
 // =====================================================================
 
 // Firebase project "DMZ project" (dmz-project-45e26). The apiKey is not a secret;
@@ -21,8 +21,9 @@ window.FIREBASE_CONFIG = {
   appId: "1:572911194644:web:eaaef833b70a200e294d01"
 };
 
-// Google accounts allowed to add / edit / delete. Everyone else can only view.
-// Keep this list the same as isEditor() in firestore.rules.
+// Google accounts that become admin the first time they sign in. Admins create everyone else
+// (username + password) in the Dashboard.
+// Keep this list the same as bootstrapAdmin() in firestore.rules.
 window.ADMIN_EMAILS = [
   "astronicinstrumentationvalue@gmail.com",
 ];

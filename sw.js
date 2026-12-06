@@ -1,10 +1,10 @@
 // Service worker: lets the installed app open without signal.
 // - App files: network first, fall back to the saved copy.
 // - Map tiles you have already viewed: saved copy first (up to ~3000 tiles).
-const APP_CACHE = 'dmz-app-v6';
+const APP_CACHE = 'dmz-app-v7';
 const TILE_CACHE = 'dmz-tiles-v2';
 const MAX_TILES = 3000;
-const APP_FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/store.js', 'js/firebase-config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const APP_FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/store.js', 'js/tickets.js', 'js/team.js', 'js/route.js', 'js/firebase-config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(APP_FILES)).then(() => self.skipWaiting()));

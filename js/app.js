@@ -1,9 +1,11 @@
-/* DMZ Locations — UI
- * Three views:
+/* DMZ Locations — UI core
+ * Views:
  *   Report       the main spreadsheet: one row per room, every cell editable in place
- *   Maintenance  every room marked "needs maintenance", grouped by priority, plus the fixed history
+ *   Maintenance  tickets (js/tickets.js)
  *   Map          Google-Maps-style map of the rooms that have a map point (created the first time it opens)
- * One area filter is shared by all three views.
+ *   Dashboard    users, roles, permissions and app settings, admins only (js/team.js)
+ * One area filter is shared by all views. What a user can do comes from Store.can(permission).
+ * The other modules plug in through window.App (helpers) and App.ext (hooks); boot waits for them.
  */
 (function () {
   'use strict';
@@ -68,6 +70,14 @@
     up: svg('<path d="m6 15 6-6 6 6"/>'),
     down: svg('<path d="m6 9 6 6 6-6"/>'),
     trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+    route: svg('<circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="6" r="2.4"/><path d="M8.4 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.6"/>'),
+    ticket: svg('<path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2.5a2.5 2.5 0 0 0 0 5V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2.5 2.5 0 0 0 0-5Z"/><path d="M14 5v14" stroke-dasharray="2 2"/>'),
+    print: svg('<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><path d="M7 14h10v6H7z"/>'),
+    user: svg('<circle cx="12" cy="9" r="3.6"/><path d="M5.5 19.5c1.3-3.4 3.7-5 6.5-5s5.2 1.6 6.5 5"/>'),
+    logout: svg('<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 16l-4-4 4-4M6 12h10"/>'),
+    lock: svg('<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
+    drag: svg('<circle cx="9" cy="7" r="1.3" class="fill"/><circle cx="15" cy="7" r="1.3" class="fill"/><circle cx="9" cy="12" r="1.3" class="fill"/><circle cx="15" cy="12" r="1.3" class="fill"/><circle cx="9" cy="17" r="1.3" class="fill"/><circle cx="15" cy="17" r="1.3" class="fill"/>'),
+    gps: svg('<circle cx="12" cy="12" r="3.2" class="fill"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22"/>'),
   };
   const ILLUS_TABLE = '<svg class="illus" viewBox="0 0 140 104" aria-hidden="true"><rect class="soft" x="8" y="10" width="104" height="80" rx="8"/><rect x="8" y="10" width="104" height="80" rx="8"/><path d="M8 30h104M8 50h104M8 70h104M40 10v80"/><circle class="soft" cx="104" cy="74" r="16"/><circle class="accent" cx="104" cy="74" r="16"/><path class="accent" d="m116 86 12 12" stroke-width="3"/></svg>';
   const ILLUS_OK = '<svg class="illus" viewBox="0 0 140 104" aria-hidden="true"><circle class="soft" cx="70" cy="52" r="40"/><circle cx="70" cy="52" r="40"/><path d="m52 53 12 12 24-26" stroke-width="4"/></svg>';
@@ -106,14 +116,34 @@
     sel: new Set(),        // checked rows
   };
 
+  // Hooks filled in by tickets.js, team.js and route.js (safe defaults until they load).
+  const ext = {
+    openTickets: () => [],          // (roomId) -> active tickets of that room the user can see
+    ticketSig: () => '',            // (roomId) -> changes when that room's tickets change
+    renderMaint: () => {},          // draws the Maintenance tab
+    roomTicketsMenu: () => {},      // (loc, anchor) -> menu for the Maintenance cell
+    newTicket: () => {},            // (loc) -> new ticket form
+    placeSection: () => null,       // (loc) -> tickets block for the map room card
+    accountClick: () => {},         // avatar button
+    onState: () => {},              // after every data change
+    onView: () => {},               // (view) after switching views
+  };
+  const can = (p) => Store.can(p);
   const areaById = (id) => Store.state.areas.find((a) => a.id === id);
   const locById = (id) => Store.state.locations.find((l) => l.id === id);
+  // A room "needs maintenance" while it has an open ticket (or an old maintenance item not yet moved to tickets).
+  const hasOpen = (l) => !!l && (ext.openTickets(l.id).length > 0 || !!l.maint);
+  const topPriority = (l) => {
+    const ranks = ext.openTickets(l.id).map((t) => PRI[t.priority].rank);
+    if (l.maint) ranks.push(PRI[l.maint.priority].rank);
+    return ranks.length ? Math.min(...ranks) : 9;
+  };
   const hasPoint = (l) => !!l && typeof l.lat === 'number' && typeof l.lng === 'number' && Number.isFinite(l.lat) && Number.isFinite(l.lng);
   const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ًͯ-ٟ]/g, '');
   const codeColumn = () => Store.state.columns.find((c) => /\bcode\b|كود/i.test(c.label));
   const roomText = (l) => {
     const a = areaById(l.areaId);
-    return [l.name, l.address, l.notes, a && a.name, l.seq, l.maint && l.maint.issue, ...Object.values(l.values || {})].join(' ');
+    return [l.name, l.address, l.notes, a && a.name, l.seq, l.maint && l.maint.issue, ...ext.openTickets(l.id).map((t) => `${t.number} ${t.title}`), ...Object.values(l.values || {})].join(' ');
   };
 
   /* ------------------------------------------------------------------ */
@@ -147,7 +177,7 @@
     let s = ids == null ? null : new Set([...ids].filter((id) => areaById(id)));
     if (s && Store.state.areas.length && s.size === Store.state.areas.length) s = null;
     ui.areas = s; prefs.set('areas', s ? [...s] : null);
-    renderGrid(); renderMaint(); refreshMap();
+    renderGrid(); ext.renderMaint(); refreshMap();
   }
   function toggleAreaChip(id) {
     if (!ui.areas) { setAreas([id]); return; }
@@ -191,10 +221,11 @@
   /* ------------------------------------------------------------------ */
   /*  Views and routing                                                  */
   /* ------------------------------------------------------------------ */
-  const VIEWS = { report: '#reportView', maintenance: '#maintenanceView', map: '#mapView' };
+  const VIEWS = { report: '#reportView', maintenance: '#maintenanceView', map: '#mapView', dashboard: '#dashboardView' };
   const mapView = $('#mapView');
   function setView(v, { hash = true } = {}) {
     if (!VIEWS[v]) v = 'report';
+    if (v === 'dashboard' && Store.role() !== 'admin') v = 'report';
     commitEdit();
     const was = ui.view;
     ui.view = v; prefs.set('view', v);
@@ -209,17 +240,19 @@
       if (!ui.fittedOnce && Store.state.ready && !ui.selected) { ui.fittedOnce = true; fitAll(false); }
       requestAnimationFrame(syncSheetHeight);
     }
-    if (v === 'maintenance') renderMaint();
+    if (v === 'maintenance') ext.renderMaint();
     if (v === 'report' && was !== 'report') renderGrid();
+    ext.onView(v);
     if (hash) setHash(v === 'map' && ui.selected ? '#loc-' + ui.selected : '#' + v);
   }
   const setHash = (hsh) => { try { history.replaceState(null, '', location.pathname + location.search + hsh); } catch (e) {} };
   const tabs = [...document.querySelectorAll('.tab')];
-  tabs.forEach((t, i) => {
+  tabs.forEach((t) => {
     t.addEventListener('click', () => setView(t.dataset.view));
     t.addEventListener('keydown', (e) => {
       const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return;
-      e.preventDefault(); const n = tabs[(i + d + tabs.length) % tabs.length]; n.focus(); setView(n.dataset.view);
+      const shown = tabs.filter((x) => !x.hidden), i = shown.indexOf(t);
+      e.preventDefault(); const n = shown[(i + d + shown.length) % shown.length]; n.focus(); setView(n.dataset.view);
     });
   });
   window.addEventListener('hashchange', () => routeFromHash());
@@ -313,7 +346,7 @@
       { key: '_seq', sort: (l) => (l.seq == null ? '' : l.seq), get: (l) => (l.seq == null ? '' : String(l.seq)) },
       { key: '_name', edit: 'text', required: true, get: (l) => l.name, set: (l, v) => ({ name: v }) },
       { key: '_area', edit: 'area', get: (l) => (areaById(l.areaId) || {}).name || '' },
-      { key: '_maint', act: true, click: maintCellClick, sort: (l) => (l.maint ? PRI[l.maint.priority].rank : 9), get: (l) => (l.maint ? l.maint.issue : '') },
+      { key: '_maint', act: true, click: maintCellClick, sort: (l) => topPriority(l) * 100 - ext.openTickets(l.id).length, get: (l) => [...ext.openTickets(l.id).map((t) => `${t.number} ${t.title}`), l.maint ? l.maint.issue : ''].filter(Boolean).join('; ') },
       { key: '_map', act: true, click: mapCellClick, sort: (l) => (hasPoint(l) ? 0 : 1), get: (l) => (hasPoint(l) ? `${fmt(l.lat)}, ${fmt(l.lng)}` : '') },
       { key: '_address', edit: 'text', get: (l) => l.address, set: (l, v) => ({ address: v }) },
       ...Store.state.columns.map((c) => ({
@@ -330,7 +363,7 @@
   function filteredRows() {
     const q = norm(ui.q.trim());
     return Store.state.locations.filter((l) => areaOk(l)
-      && (!ui.onlyMaint || l.maint)
+      && (!ui.onlyMaint || hasOpen(l))
       && (!ui.onlyNoPoint || !hasPoint(l))
       && (!q || norm(roomText(l)).includes(q)));
   }
@@ -350,10 +383,10 @@
   /* ---------- Rows: built once, reused until their data changes ---------- */
   function rowSig(l) {
     const a = areaById(l.areaId);
-    return JSON.stringify([l.name, l.seq, l.areaId, l.address, l.notes, l.lat, l.lng, l.values, l.maint, a && a.name, a && a.color, ui.sel.has(l.id)]);
+    return JSON.stringify([l.name, l.seq, l.areaId, l.address, l.notes, l.lat, l.lng, l.values, l.maint, a && a.name, a && a.color, ui.sel.has(l.id), ext.ticketSig(l.id)]);
   }
   function buildRow(l, cols, edit) {
-    const tr = h('tr', { 'data-id': l.id, class: [l.maint ? 'maint' : '', ui.sel.has(l.id) ? 'selected' : ''].join(' ').trim() || null });
+    const tr = h('tr', { 'data-id': l.id, class: [hasOpen(l) ? 'maint' : '', ui.sel.has(l.id) ? 'selected' : ''].join(' ').trim() || null });
     for (const c of cols) {
       const td = document.createElement('td');
       td.dataset.k = c.key; td.tabIndex = -1;
@@ -373,11 +406,14 @@
         else { td.textContent = 'No area'; cls.push('empty'); }
         if (a) td.title = a.name;
       } else if (c.key === '_maint') {
-        if (l.maint) {
-          td.append(h('span', { class: 'pill ' + l.maint.priority }, ico('wrench'), `${PRI[l.maint.priority].label} · ${ageText(l.maint.since) || 'open'}`));
-          td.title = l.maint.issue + (l.maint.since ? ` · since ${l.maint.since}` : '');
-        } else { td.append(h('span', { class: 'pill ok', text: '—' })); if (edit) td.title = 'Mark for maintenance'; }
-        td.setAttribute('aria-label', l.maint ? `Needs maintenance, ${PRI[l.maint.priority].label} priority: ${l.maint.issue}` : 'No maintenance needed');
+        const open = ext.openTickets(l.id);
+        const n = open.length + (l.maint ? 1 : 0);
+        if (n) {
+          const p = ['high', 'medium', 'low'][topPriority(l)];
+          td.append(h('span', { class: 'pill ' + p }, ico('ticket'), `${n} open · ${PRI[p].label}`));
+          td.title = [...open.map((t) => `${t.number} ${t.title}`), l.maint ? `Old item: ${l.maint.issue}` : ''].filter(Boolean).join('\n');
+        } else { td.append(h('span', { class: 'pill ok', text: '—' })); if (can('createTicket')) td.title = 'New ticket'; }
+        td.setAttribute('aria-label', n ? `${plural(n, 'open ticket')}: ${td.title}` : 'No open tickets');
       } else if (c.key === '_map') {
         const p = hasPoint(l);
         td.append(p ? h('span', { class: 'pill low' }, ico('pin'), 'On map') : h('span', { class: 'pill nopoint', text: 'No point' }));
@@ -402,7 +438,7 @@
         class: c.key === '_seq' ? 'c-seq' : c.key === '_name' ? 'c-name' : null, 'data-k': c.key, scope: 'col',
         'aria-sort': sorted ? (ui.sort.dir === 'desc' ? 'descending' : 'ascending') : null,
       });
-      const b = h('button', { class: 'th-btn', type: 'button', 'aria-haspopup': 'menu', title: edit ? `${c.label} · click for options, double-click to rename` : `${c.label} · click to sort` },
+      const b = h('button', { class: 'th-btn', type: 'button', 'aria-haspopup': 'menu', title: can('editColumns') ? `${c.label} · click for options, double-click to rename` : `${c.label} · click to sort` },
         h('span', { class: 'lbl', text: c.label, dir: 'auto' }),
         sorted ? h('span', { class: 'arrow', 'aria-hidden': 'true', text: ui.sort.dir === 'desc' ? '▼' : '▲' }) : null);
       th.append(h('div', { class: 'th-in' + (c.key === '_seq' ? ' th-seq' : '') },
@@ -434,7 +470,7 @@
     renderReportChrome(rows.length);
     if (!ready) { grid.hidden = true; return; }
 
-    const colSig = JSON.stringify([cols.map((c) => [c.key, c.label]), edit, ui.sort]);
+    const colSig = JSON.stringify([cols.map((c) => [c.key, c.label]), edit, can('editColumns'), ui.sort]);
     if (colSig !== lastColSig) { lastColSig = colSig; buildHead(cols, edit); rowCache.clear(); }
     applyWidths();
     if (rowCache.size > locations.length) { const ids = new Set(locations.map((l) => l.id)); for (const k of rowCache.keys()) if (!ids.has(k)) rowCache.delete(k); }
@@ -477,7 +513,7 @@
       const filtered = ui.q || ui.areas || ui.onlyMaint || ui.onlyNoPoint;
       fill(empty, illus(ILLUS_TABLE),
         h('h3', { text: filtered ? 'No rooms match' : !areas.length ? 'The report is empty' : 'No rooms yet' }),
-        h('p', { text: filtered ? 'Change the search or filters to see more rooms.' : edit ? (!areas.length ? 'Add an area first, then add its rooms. Or use More ▸ Import backup.' : 'Add the first room with "+ Room".') : 'The project owner has not added any rooms yet.' }),
+        h('p', { text: filtered ? 'Change the search or filters to see more rooms.' : Store.state.locked ? 'Sign in to see the report.' : edit ? (!areas.length ? 'Add an area first, then add its rooms. Or use More ▸ Import backup.' : 'Add the first room with "+ Room".') : 'The project owner has not added any rooms yet.' }),
         filtered ? h('button', { class: 'btn tonal', type: 'button', onclick: clearFilters }, 'Clear filters') : null);
     }
     applyActive(hadFocus && menu.hidden && $('#sheet').hidden);
@@ -516,7 +552,9 @@
   function renderReportChrome(shown) {
     const { areas, locations, ready, error } = Store.state;
     const edit = Store.canEdit();
-    ['#btnNewRoom', '#btnNewColumn', '#btnAreas', '#btnMarkMaint', '#btnAdd'].forEach((s) => { $(s).hidden = !edit; });
+    $('#btnNewRoom').hidden = !edit; $('#btnAdd').hidden = !edit;
+    $('#btnNewColumn').hidden = !can('editColumns');
+    $('#btnAreas').hidden = !can('manageAreas');
 
     $('#areaFilterLabel').textContent = areaFilterText();
     $('#btnAreaFilter').classList.toggle('on', !!ui.areas);
@@ -525,22 +563,27 @@
     const nf = (ui.areas ? 1 : 0) + (ui.onlyMaint ? 1 : 0) + (ui.onlyNoPoint ? 1 : 0);
     $('#filterCount').hidden = !nf; $('#filterCount').textContent = String(nf);
 
-    const nMaint = locations.filter((l) => l.maint).length;
+    const nMaint = locations.filter(hasOpen).length;
     const nPoint = locations.filter(hasPoint).length;
     fill($('#reportSummary'), !ready ? h('span', { text: 'Loading…' }) : [
       h('span', {}, h('b', { text: String(locations.length) }), ' rooms'),
       h('span', {}, h('b', { text: String(areas.length) }), ' areas'),
       h('span', {}, h('b', { text: String(nPoint) }), ' on the map'),
-      h('span', { class: nMaint ? 'warn' : null }, h('b', { text: String(nMaint) }), ' need maintenance'),
+      h('span', { class: nMaint ? 'warn' : null }, h('b', { text: String(nMaint) }), ' with open tickets'),
       shown !== locations.length ? h('span', {}, 'Showing ', h('b', { text: String(shown) })) : null,
     ]);
 
     const note = $('#modeNote');
-    if (error) { note.hidden = false; note.textContent = 'Could not load the report. Check your internet connection and the Firebase settings, then reload.'; }
-    else if (Store.mode === 'local') { note.hidden = false; note.textContent = 'Demo mode: the report is saved on this device only. Follow README.md to put it online and share it.'; }
-    else if (!edit && Store.state.user) { note.hidden = false; note.textContent = `Signed in as ${Store.state.user.email}. This account can view but not edit.`; }
-    else if (!edit) { note.hidden = false; note.textContent = 'View only. Sign in with an editor account (top right) to change the report.'; }
-    else note.hidden = true;
+    const { user, profile } = Store.state;
+    const who = profile ? (profile.name || profile.username) : user ? (user.name || user.email) : '';
+    const text = error ? 'Could not load the report. Check your internet connection and the Firebase settings, then reload.'
+      : user && profile && !profile.active ? (profile.replacedBy ? 'This account was replaced. Sign out and sign in again with your username.' : `Signed in as ${who}. This account is waiting for an admin to activate it.`)
+      : Store.state.locked ? 'Sign in to see the report.'
+      : !edit && user ? `Signed in as ${who} (${Store.ROLE_LABEL[Store.role()]}). This account can view the report but not edit it.`
+      : !edit ? 'View only. Sign in (top right) to work on the report.'
+      : Store.mode === 'local' ? `Demo mode, signed in as ${who} (${Store.ROLE_LABEL[Store.role()]}): everything is saved on this device only.`
+      : '';
+    note.hidden = !text; note.textContent = text;
 
     for (const id of [...ui.sel]) if (!locById(id)) ui.sel.delete(id);
     $('#bulkBar').hidden = !(edit && ui.sel.size);
@@ -602,7 +645,7 @@
     const rz = e.target.closest('.col-resize');
     if (rz) { delete ui.colW[rz.dataset.k]; prefs.set('colW', ui.colW); applyWidths(); return; }
     const th = e.target.closest('th');
-    if (th) { if (Store.canEdit()) renameInline(th); return; }
+    if (th) { if (can('editColumns')) renameInline(th); return; }
     const td = e.target.closest('td'); if (!td || !td.parentNode.dataset.id || e.target.matches('input, button')) return;
     const col = colMap.get(td.dataset.k);
     if (col && col.edit && Store.canEdit() && !editing) startEdit(td);
@@ -723,7 +766,7 @@
   /* ---------- Column headers: menu, inline rename, resize ---------- */
   function headerMenu(anchor, key) {
     const col = colMap.get(key); if (!col) return;
-    const edit = Store.canEdit();
+    const edit = can('editColumns');
     const setSort = (dir) => { ui.sort = dir ? { key, dir } : null; prefs.set('sort', ui.sort); renderGrid(); };
     const cols = Store.state.columns, idx = cols.findIndex((c) => c.id === key);
     const move = (d) => { const list = cols.map((c) => ({ ...c })); const [c] = list.splice(idx, 1); list.splice(idx + d, 0, c); Store.setColumnSettings({ columns: list }).catch((e) => toast(writeError(e))); };
@@ -913,10 +956,9 @@
       edit ? '-' : null,
       edit ? { label: 'Insert row below', onclick: () => insertRowBelow(loc, false) } : null,
       edit ? { label: 'Duplicate row', onclick: () => insertRowBelow(loc, true) } : null,
-      edit ? '-' : null,
-      edit && !loc.maint ? { label: 'Mark for maintenance…', onclick: () => maintenanceForm(loc) } : null,
-      edit && loc.maint ? { label: 'Edit maintenance…', onclick: () => maintenanceForm(loc) } : null,
-      edit && loc.maint ? { label: 'Mark as fixed…', onclick: () => resolveForm(loc) } : null,
+      '-',
+      can('createTicket') ? { label: 'New ticket…', onclick: () => ext.newTicket(loc) } : null,
+      ext.openTickets(loc.id).length || loc.maint ? { label: `Open tickets (${ext.openTickets(loc.id).length + (loc.maint ? 1 : 0)})…`, onclick: () => ext.roomTicketsMenu(loc, anchor) } : null,
       edit ? '-' : null,
       edit ? { label: 'Delete row', danger: true, onclick: () => deleteRoom(loc) } : null,
       !edit && !hasPoint(loc) ? { label: 'No map point yet', disabled: true, onclick: () => {} } : null,
@@ -943,16 +985,7 @@
       toast(copy ? 'Row duplicated' : 'Row inserted. Type the room name, then press Enter.');
     } catch (e) { toast(writeError(e)); }
   }
-  function maintCellClick(loc, cell) {
-    const edit = Store.canEdit();
-    if (!loc.maint) { if (edit) maintenanceForm(loc); return; }
-    openMenu(cell, [
-      { title: loc.maint.issue },
-      edit ? { label: 'Mark as fixed…', onclick: () => resolveForm(loc) } : null,
-      edit ? { label: 'Edit maintenance…', onclick: () => maintenanceForm(loc) } : null,
-      { label: 'Open Maintenance list', onclick: () => setView('maintenance') },
-    ]);
-  }
+  function maintCellClick(loc, cell) { ext.roomTicketsMenu(loc, cell); }
   function mapCellClick(loc, cell) {
     const edit = Store.canEdit(), p = hasPoint(loc);
     if (!p && !edit) return;
@@ -979,7 +1012,7 @@
     if (!ids.length) return;
     const ok = await confirmSheet({
       title: `Delete ${plural(ids.length, 'row')}?`,
-      message: 'These rooms are removed for everyone, with their maintenance history. This cannot be undone. Download a backup first if you might need them.',
+      message: 'These rooms are removed for everyone, (their tickets stay in the Tickets tab). This cannot be undone. Download a backup first if you might need them.',
       confirmLabel: `Delete ${plural(ids.length, 'row')}`,
     });
     if (!ok) return;
@@ -1001,16 +1034,16 @@
   ]));
   $('#btnAreas').addEventListener('click', () => areasManager());
   $('#btnMore').addEventListener('click', (e) => {
-    const edit = Store.canEdit(), phone = isPhone();
+    const edit = Store.canEdit(), phone = isPhone(), cols = can('editColumns'), areasOk = can('manageAreas'), exp = can('export');
     openMenu(e.currentTarget, [
-      edit && phone ? { label: 'New column…', onclick: () => columnForm(null) } : null,
-      edit && phone ? { label: 'Manage columns…', onclick: columnManager } : null,
-      edit && phone ? { label: 'Areas…', onclick: areasManager } : null,
-      edit && phone ? '-' : null,
-      { label: `Export to Excel (${plural(ui.rowIds.length, 'row')})`, onclick: exportCsv },
+      cols && phone ? { label: 'New column…', onclick: () => columnForm(null) } : null,
+      cols && phone ? { label: 'Manage columns…', onclick: columnManager } : null,
+      areasOk && phone ? { label: 'Areas…', onclick: areasManager } : null,
+      (cols || areasOk) && phone ? '-' : null,
+      exp ? { label: `Export to Excel (${plural(ui.rowIds.length, 'row')})`, onclick: exportCsv } : null,
       { label: 'Print report', onclick: () => { setView('report'); setTimeout(() => window.print(), 100); } },
-      '-',
-      { label: 'Download backup (.json)', onclick: exportBackup },
+      exp || edit ? '-' : null,
+      exp ? { label: 'Download backup (.json)', onclick: exportBackup } : null,
       edit ? { label: 'Import backup…', onclick: () => $('#importFile').click() } : null,
       '-',
       { label: 'Share app link', onclick: () => shareUrl(appUrl(), 'DMZ Locations') },
@@ -1018,7 +1051,7 @@
   });
 
   function newRoom(areaId) {
-    if (!Store.state.areas.length) { areaForm(null, { onSaved: (id) => newRoom(id) }); return; }
+    if (!Store.state.areas.length) { if (can('manageAreas')) areaForm(null, { onSaved: (id) => newRoom(id) }); else toast('Ask an admin to add an area first.'); return; }
     const areas = Store.state.areas, last = prefs.get('lastArea', '');
     const only = ui.areas && ui.areas.size === 1 ? [...ui.areas][0] : '';
     const def = areaId || only || (areas.some((a) => a.id === last) ? last : areas.length === 1 ? areas[0].id : '');
@@ -1057,8 +1090,9 @@
     const head = [], getters = [];
     for (const c of cols) {
       if (c.key === '_maint') {
-        head.push(c.label, 'Priority', 'Issue', 'Reported on', 'Maintenance notes');
-        getters.push((l) => (l.maint ? 'Needs maintenance' : 'OK'), (l) => (l.maint ? PRI[l.maint.priority].label : ''), (l) => (l.maint ? l.maint.issue : ''), (l) => (l.maint ? l.maint.since : ''), (l) => (l.maint ? l.maint.notes : ''));
+        head.push(c.label, 'Top priority', 'Open tickets', 'Ticket titles');
+        const ot = (l) => ext.openTickets(l.id);
+        getters.push((l) => (hasOpen(l) ? ot(l).length + ' open' : 'OK'), (l) => { const r = topPriority(l); return r < 9 ? (Object.values(PRI).find((p) => p.rank === r) || {}).label || '' : ''; }, (l) => ot(l).map((t) => t.number).join(' '), (l) => ot(l).map((t) => t.title).join(' | ') || (l.maint ? l.maint.issue : ''));
       } else if (c.key === '_map') {
         head.push('Latitude', 'Longitude', 'Google Maps');
         getters.push((l) => (hasPoint(l) ? fmt(l.lat) : ''), (l) => (hasPoint(l) ? fmt(l.lng) : ''), (l) => (hasPoint(l) ? `https://www.google.com/maps/search/?api=1&query=${l.lat},${l.lng}` : ''));
@@ -1085,175 +1119,8 @@
   });
 
   /* ================================================================== */
-  /*  MAINTENANCE                                                        */
+  /*  MAINTENANCE: see js/tickets.js                                     */
   /* ================================================================== */
-  function renderMaint() {
-    const { locations, ready } = Store.state;
-    const open = locations.filter((l) => l.maint);
-    const badge = $('#maintBadge');
-    badge.hidden = !open.length; badge.textContent = String(open.length);
-    $('#tab-maintenance').setAttribute('aria-label', open.length ? `Maintenance, ${open.length} open` : 'Maintenance');
-    if (ui.view !== 'maintenance') return; // drawn when the tab opens
-    const edit = Store.canEdit();
-    const shown = open.filter(areaOk)
-      .sort((x, y) => PRI[x.maint.priority].rank - PRI[y.maint.priority].rank || String(x.maint.since).localeCompare(String(y.maint.since)) || x.name.localeCompare(y.name));
-    const high = shown.filter((l) => l.maint.priority === 'high').length;
-    $('#maintSub').textContent = !ready ? 'Loading…' : !open.length ? 'Every point is working.'
-      : `${plural(shown.length, 'point')} need${shown.length === 1 ? 's' : ''} maintenance${high ? ` · ${high} high priority` : ''}${shown.length !== open.length ? ` (of ${open.length})` : ''}`;
-
-    // Area chips (areas with open points). They change the same area filter as the Report and Map.
-    const areaIds = [...new Set(open.map((l) => l.areaId))].filter(areaById);
-    const chips = $('#maintChips');
-    chips.hidden = !open.length;
-    fill(chips,
-      h('button', { class: 'chip' + (!ui.areas ? ' active' : ''), type: 'button', 'aria-pressed': String(!ui.areas), onclick: () => setAreas(null) }, `All areas (${open.length})`),
-      areaIds.map(areaById).map((a) => {
-        const on = !!(ui.areas && ui.areas.has(a.id));
-        return h('button', { class: 'chip' + (on ? ' active' : ''), type: 'button', 'aria-pressed': String(on), onclick: () => toggleAreaChip(a.id) },
-          h('span', { class: 'dot-c', style: `background:${safeColor(a.color)}` }), h('span', { text: `${a.name} (${open.filter((l) => l.areaId === a.id).length})`, dir: 'auto' }));
-      }));
-
-    const list = $('#maintList');
-    if (!ready) fill(list);
-    else if (!open.length) {
-      fill(list, h('div', { class: 'maint-empty' }, illus(ILLUS_OK),
-        h('h3', { text: 'No maintenance points' }),
-        h('p', { text: edit ? 'When a point needs work, mark it here or from its row in the Report (⋮ ▸ Mark for maintenance). It stays in this list until you mark it fixed.' : 'Nothing needs fixing right now.' }),
-        edit ? h('button', { class: 'btn primary', type: 'button', onclick: () => maintenanceForm(null) }, '+ Mark a point') : null));
-    } else if (!shown.length) {
-      fill(list, h('div', { class: 'maint-empty' },
-        h('h3', { text: 'None in the selected areas' }),
-        h('p', { text: `${plural(open.length, 'point')} need${open.length === 1 ? 's' : ''} maintenance in other areas.` }),
-        h('button', { class: 'btn tonal', type: 'button', onclick: () => setAreas(null) }, 'Show all areas')));
-    } else {
-      const code = codeColumn();
-      fill(list, ['high', 'medium', 'low'].map((p) => {
-        const items = shown.filter((l) => l.maint.priority === p);
-        if (!items.length) return null;
-        return h('section', { class: 'mgroup', 'aria-label': `${PRI[p].label} priority` },
-          h('h2', { class: 'mgroup-title' }, h('span', { class: 'pill ' + p, text: PRI[p].label + ' priority' }), h('span', { text: String(items.length) })),
-          items.map((l) => maintCard(l, code, edit)));
-      }));
-    }
-
-    // Fixed history
-    const log = [];
-    locations.filter(areaOk).forEach((l) => (l.maintLog || []).forEach((e) => log.push({ l, e })));
-    log.sort((x, y) => String(y.e.fixedOn).localeCompare(String(x.e.fixedOn)));
-    $('#maintHistory').hidden = !log.length;
-    $('#maintHistoryTitle').textContent = `Fixed points (${log.length})`;
-    fill($('#maintHistoryList'), log.slice(0, 200).map(({ l, e }) => {
-      const a = areaById(l.areaId);
-      return h('article', { class: 'mcard fixed' },
-        h('div', { class: 'mcard-top' }, h('div', { class: 't' },
-          h('div', { class: 'mcard-name', text: l.name, dir: 'auto' }),
-          h('div', { class: 'mcard-sub' }, a ? h('span', { text: a.name, dir: 'auto' }) : null)),
-        h('span', { class: 'pill done' }, ico('check'), 'Fixed')),
-        h('div', { class: 'mcard-issue', dir: 'auto' }, h('b', { text: 'Issue: ' }), e.issue),
-        e.fix ? h('div', { class: 'mcard-issue', dir: 'auto' }, h('b', { text: 'Done: ' }), e.fix) : null,
-        h('div', { class: 'mcard-meta', text: [e.since && `Reported ${e.since}`, e.fixedOn && `Fixed ${e.fixedOn}`, PRI[e.priority] && `${PRI[e.priority].label} priority`].filter(Boolean).join(' · ') }));
-    }));
-  }
-
-  function maintCard(l, code, edit) {
-    const a = areaById(l.areaId), m = l.maint;
-    const codeVal = code && (l.values || {})[code.id];
-    return h('article', { class: 'mcard ' + m.priority },
-      h('div', { class: 'mcard-top' },
-        h('div', { class: 't' },
-          h('div', { class: 'mcard-name', text: l.name, dir: 'auto' }),
-          h('div', { class: 'mcard-sub' },
-            a ? h('span', { class: 'area-tag' }, h('i', { style: `background:${safeColor(a.color)}` }), h('span', { text: a.name, dir: 'auto' })) : null,
-            l.seq != null ? h('span', { text: '#' + l.seq }) : null,
-            codeVal ? h('span', { class: 'mono', text: `${code.label}: ${codeVal}`, dir: 'auto' }) : null,
-            l.address ? h('span', { text: l.address, dir: 'auto' }) : null))),
-      h('div', { class: 'mcard-issue', text: m.issue, dir: 'auto' }),
-      m.notes ? h('div', { class: 'mcard-meta', text: m.notes, dir: 'auto' }) : null,
-      h('div', { class: 'mcard-meta', text: m.since ? `Reported ${m.since} · open ${ageText(m.since)}` : 'Open' }),
-      h('div', { class: 'mcard-actions' },
-        edit ? btn('Mark as fixed', 'small ok', () => resolveForm(l)) : null,
-        edit ? btn('Edit', 'small', () => maintenanceForm(l)) : null,
-        btn('Show in report', 'small ghost', () => showInReport(l.id)),
-        hasPoint(l) ? btn('Map', 'small ghost', () => showOnMap(l.id)) : null));
-  }
-  $('#btnMarkMaint').addEventListener('click', () => maintenanceForm(null));
-
-  /* ---------- Mark / edit maintenance ---------- */
-  function maintenanceForm(loc) {
-    const isNew = !loc || !loc.maint;
-    const m = (loc && loc.maint) || {};
-    let roomSel = null;
-    if (!loc) {
-      const free = Store.state.locations.filter((l) => !l.maint);
-      roomSel = h('select', { id: 'mRoom' }, h('option', { value: '', text: 'Choose a room…' }),
-        Store.state.areas.map((a) => {
-          const rs = free.filter((l) => l.areaId === a.id);
-          return rs.length ? h('optgroup', { label: a.name }, rs.map((l) => h('option', { value: l.id, text: (l.seq != null ? l.seq + ' · ' : '') + l.name }))) : null;
-        }));
-    }
-    const issue = h('textarea', { id: 'mIssue', maxlength: '1000', placeholder: 'e.g. Router offline, no power in the cabinet', dir: 'auto' });
-    issue.value = m.issue || '';
-    const priVal = m.priority || 'medium';
-    const pri = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Priority' },
-      ['high', 'medium', 'low'].map((p) => h('label', {}, h('input', { type: 'radio', name: 'mPri', value: p, checked: p === priVal }), h('span', { class: p, text: PRI[p].label }))));
-    const since = h('input', { type: 'date', id: 'mSince', value: m.since || today(), max: today() });
-    const notes = h('textarea', { id: 'mNotes', maxlength: '1000', placeholder: 'Who reported it, parts needed, contact…', dir: 'auto' });
-    notes.value = m.notes || '';
-    const err = errorBox();
-    const save = async () => {
-      const id = loc ? loc.id : roomSel.value;
-      if (!id) return showError(err, 'Choose the room that needs maintenance.');
-      if (!issue.value.trim()) return showError(err, 'Describe what needs fixing.');
-      const target = locById(id);
-      const priority = (pri.querySelector('input:checked') || {}).value || 'medium';
-      try {
-        await Store.updateLocation(id, { maint: { issue: issue.value.trim(), priority, since: since.value, notes: notes.value.trim() } });
-        closeSheet(); toast(isNew ? `"${target.name}" is now a maintenance point` : 'Maintenance saved');
-      } catch (e) { showError(err, writeError(e)); }
-    };
-    const actions = [];
-    if (!isNew) actions.push(btn('Mark as fixed', 'ok', () => resolveForm(loc)), h('span', { class: 'spacer' }));
-    actions.push(btn('Cancel', 'ghost', closeSheet), btn(isNew ? 'Mark for maintenance' : 'Save', 'primary', null, 'submit'));
-    openSheet({
-      title: isNew ? 'Mark for maintenance' : 'Edit maintenance',
-      body: [
-        loc ? roomHead(loc) : field('Room', roomSel),
-        field('What needs fixing?', issue),
-        h('div', { class: 'field' }, h('span', { class: 'label', text: 'Priority' }), pri),
-        field('Reported on', since),
-        field('Notes (optional)', notes),
-        err,
-      ],
-      actions, onSubmit: save,
-    });
-  }
-  function resolveForm(loc) {
-    if (!loc.maint) return;
-    const fix = h('textarea', { id: 'mFix', maxlength: '1000', placeholder: 'e.g. Replaced the power adapter, router back online', dir: 'auto' });
-    const fixedOn = h('input', { type: 'date', id: 'mFixedOn', value: today(), max: today() });
-    const err = errorBox();
-    const save = async () => {
-      const cur = locById(loc.id) || loc;
-      if (!cur.maint) { closeSheet(); return; }
-      const entry = { ...cur.maint, fixedOn: fixedOn.value || today(), fix: fix.value.trim() };
-      try {
-        await Store.updateLocation(cur.id, { maint: null, maintLog: [entry, ...(cur.maintLog || [])].slice(0, 50) });
-        closeSheet(); toast(`"${cur.name}" is fixed and back to normal`);
-      } catch (e) { showError(err, writeError(e)); }
-    };
-    openSheet({
-      title: 'Mark as fixed',
-      body: [
-        roomHead(loc, loc.maint.issue),
-        field('What was done? (optional)', fix),
-        field('Fixed on', fixedOn),
-        h('p', { text: 'The point leaves the maintenance list. The issue and the fix are kept in "Fixed points".' }),
-        err,
-      ],
-      actions: [btn('Cancel', 'ghost', closeSheet), btn('Mark as fixed', 'ok', null, 'submit')],
-      onSubmit: save,
-    });
-  }
   function roomHead(loc, sub) {
     const a = areaById(loc.areaId);
     return h('div', { class: 'room-head' }, h('b', { text: loc.name, dir: 'auto' }), h('span', { text: sub || (a ? a.name : ''), dir: 'auto' }));
@@ -1334,20 +1201,20 @@
     iconSize: sel ? [36, 50] : [27, 38], iconAnchor: sel ? [18, 50] : [13.5, 38],
   });
 
-  const isShown = (l) => areaById(l.areaId) && hasPoint(l) && areaOk(l) && !ui.hidden.has(l.areaId) && (!ui.mapMaint || l.maint);
+  const isShown = (l) => areaById(l.areaId) && hasPoint(l) && areaOk(l) && !ui.hidden.has(l.areaId) && (!ui.mapMaint || hasOpen(l));
   const visibleLocs = () => Store.state.locations.filter(isShown);
 
   // Pins are rebuilt only when what they show changed (position, name, color, maintenance, filters).
   function syncMarkers() {
-    const sig = JSON.stringify([visibleLocs().map((l) => [l.id, l.lat, l.lng, l.name, l.areaId, !!l.maint]), Store.state.areas.map((a) => [a.id, a.color])]);
+    const sig = JSON.stringify([visibleLocs().map((l) => [l.id, l.lat, l.lng, l.name, l.areaId, hasOpen(l)]), Store.state.areas.map((a) => [a.id, a.color])]);
     if (sig === markerSig) return;
     markerSig = sig;
     markerLayer.clearLayers(); markers.clear();
     for (const loc of visibleLocs()) {
       const area = areaById(loc.areaId);
       const sel = loc.id === ui.selected;
-      const m = L.marker([loc.lat, loc.lng], { icon: pinIcon(area.color, sel, !!loc.maint), title: loc.name, alt: loc.name, riseOnHover: true, zIndexOffset: sel ? 1000 : loc.maint ? 500 : 0 });
-      m.bindTooltip(h('span', { text: loc.name, dir: 'auto', style: `color:${loc.maint ? '#d93025' : safeColor(area.color)}` }), { permanent: true, direction: 'right', offset: [10, -20], className: 'pin-label' });
+      const m = L.marker([loc.lat, loc.lng], { icon: pinIcon(area.color, sel, hasOpen(loc)), title: loc.name, alt: loc.name, riseOnHover: true, zIndexOffset: sel ? 1000 : hasOpen(loc) ? 500 : 0 });
+      m.bindTooltip(h('span', { text: loc.name, dir: 'auto', style: `color:${hasOpen(loc) ? '#d93025' : safeColor(area.color)}` }), { permanent: true, direction: 'right', offset: [10, -20], className: 'pin-label' });
       m.on('click', (e) => { L.DomEvent.stop(e); selectLocation(loc.id, { fly: false }); });
       m.addTo(markerLayer);
       markers.set(loc.id, m);
@@ -1356,8 +1223,8 @@
   function setMarkerSel(id, sel) {
     const m = markers.get(id), l = locById(id); if (!m || !l) return;
     const a = areaById(l.areaId);
-    m.setIcon(pinIcon(a ? a.color : '#5f6368', sel, !!l.maint));
-    m.setZIndexOffset(sel ? 1000 : l.maint ? 500 : 0);
+    m.setIcon(pinIcon(a ? a.color : '#5f6368', sel, hasOpen(l)));
+    m.setZIndexOffset(sel ? 1000 : hasOpen(l) ? 500 : 0);
   }
   function refreshMap() {
     if (!map || ui.view !== 'map') return;
@@ -1368,13 +1235,13 @@
   /* ---------- Map chips (share the area filter) ---------- */
   function renderChips() {
     const chips = $('#chips');
-    const nMaint = Store.state.locations.filter((l) => l.maint && hasPoint(l) && areaOk(l)).length;
+    const nMaint = Store.state.locations.filter((l) => hasOpen(l) && hasPoint(l) && areaOk(l)).length;
     const xIcon = () => h('span', { html: ICON.close.replace('<svg ', '<svg class="x" '), style: 'display:contents' });
     fill(chips,
       nMaint || ui.mapMaint ? h('button', {
         class: 'chip maint-chip' + (ui.mapMaint ? ' active' : ''), type: 'button', 'aria-pressed': String(ui.mapMaint),
         onclick: () => { ui.mapMaint = !ui.mapMaint; if (ui.selected && !isShown(locById(ui.selected) || {})) closePlace(false); refreshMap(); if (ui.mapMaint) fitAll(); },
-      }, h('span', { class: 'dot-c' }), `Needs maintenance (${nMaint})`, ui.mapMaint ? xIcon() : null) : null,
+      }, h('span', { class: 'dot-c' }), `Open tickets (${nMaint})`, ui.mapMaint ? xIcon() : null) : null,
       h('button', { class: 'chip' + (!ui.areas ? ' active' : ''), type: 'button', 'aria-pressed': String(!ui.areas), onclick: () => { setAreas(null); fitAll(); } }, 'All areas'),
       Store.state.areas.map((a) => {
         const active = !!(ui.areas && ui.areas.has(a.id));
@@ -1444,17 +1311,17 @@
     const out = [];
     for (const area of areas) {
       if (ui.areas && !ui.areas.has(area.id)) continue;
-      const locs = locations.filter((l) => l.areaId === area.id && (!ui.mapMaint || l.maint));
+      const locs = locations.filter((l) => l.areaId === area.id && (!ui.mapMaint || hasOpen(l)));
       if (ui.mapMaint && !locs.length) continue;
       const hidden = ui.hidden.has(area.id);
       const expanded = ui.expanded.has(area.id);
-      const nm = locs.filter((l) => l.maint).length;
+      const nm = locs.filter(hasOpen).length;
       const wrap = h('section', { class: 'area' + (expanded ? ' expanded' : '') });
       wrap.append(h('div', { class: 'area-head' },
         h('button', { class: 'area-toggle', type: 'button', 'aria-expanded': String(expanded), onclick: () => { toggleSet(ui.expanded, area.id, 'expanded'); renderList(); } },
           h('span', { class: 'area-ico', style: `background:${safeColor(area.color)}`, html: ICON.area }),
           h('span', { class: 'area-text' }, h('span', { class: 'area-name', text: area.name, dir: 'auto' }),
-            h('span', { class: 'area-count' }, plural(locs.length, 'room'), nm ? h('span', { class: 'loc-maint', text: ` · ${nm} need${nm === 1 ? 's' : ''} maintenance` }) : null)),
+            h('span', { class: 'area-count' }, plural(locs.length, 'room'), nm ? h('span', { class: 'loc-maint', text: ` · ${nm} with open tickets` }) : null)),
           h('span', { html: ICON.chev, style: 'display:contents' })),
         h('button', {
           class: 'mini-btn' + (hidden ? ' off' : ''), type: 'button', html: hidden ? ICON.eyeOff : ICON.eye,
@@ -1466,9 +1333,9 @@
       if (!locs.length) ul.append(h('li', { class: 'loc-empty', text: 'No rooms in this area yet.' }));
       for (const loc of locs) {
         ul.append(h('li', {}, h('button', { class: 'loc' + (ui.selected === loc.id ? ' selected' : ''), type: 'button', onclick: () => selectLocation(loc.id) },
-          h('span', { style: `color:${loc.maint ? '#d93025' : safeColor(area.color)};display:contents`, html: loc.maint ? ICON.wrench : ICON.pin }),
+          h('span', { style: `color:${hasOpen(loc) ? '#d93025' : safeColor(area.color)};display:contents`, html: hasOpen(loc) ? ICON.ticket : ICON.pin }),
           h('span', { class: 'loc-name' }, h('span', { text: loc.name, dir: 'auto' }),
-            loc.maint ? h('span', { class: 'loc-addr loc-maint', text: 'Needs maintenance: ' + loc.maint.issue, dir: 'auto' }) : null,
+            hasOpen(loc) ? h('span', { class: 'loc-addr loc-maint', text: 'Open: ' + (ext.openTickets(loc.id).map((t) => t.title).join(' · ') || (loc.maint ? loc.maint.issue : '')), dir: 'auto' }) : null,
             loc.address ? h('span', { class: 'loc-addr', text: loc.address, dir: 'auto' }) : null,
             !hasPoint(loc) ? h('span', { class: 'loc-addr no-point', text: 'No map point yet' }) : null))));
       }
@@ -1495,7 +1362,6 @@
     const detail = (icon, label, value, onclick, mono) => h(onclick ? 'button' : 'div', { class: 'detail', type: onclick ? 'button' : null, onclick, title: onclick ? 'Copy' : null },
       ico(icon),
       h('span', { class: 'd-text' }, h('span', { class: 'd-label', text: label }), h('span', { class: 'd-value' + (mono ? ' mono' : ''), text: value, dir: 'auto' })));
-    const m = loc.maint;
     const reportRows = [];
     if (loc.seq != null) reportRows.push([colLabel('_seq'), String(loc.seq)]);
     Store.state.columns.forEach((c) => { const v = (loc.values || {})[c.id]; if (v) reportRows.push([c.label, v]); });
@@ -1506,15 +1372,11 @@
           h('h2', { class: 'place-name', text: loc.name, dir: 'auto' }),
           h('div', { class: 'place-sub' }, h('span', { class: 'dot-c', style: `background:${safeColor(area.color)}` }), h('span', { text: area.name + (loc.address ? ' · ' + loc.address : ''), dir: 'auto' }))),
         h('button', { class: 'close-btn', type: 'button', 'aria-label': 'Close', html: ICON.close, onclick: () => closePlace() })),
-      m ? h('div', { class: 'maint-banner', role: 'status' },
-        h('div', { class: 'mb-top' }, ico('wrench', 'width:18px'), 'Needs maintenance', h('span', { class: 'pill ' + m.priority, text: PRI[m.priority].label })),
-        h('div', { class: 'mb-issue', text: m.issue, dir: 'auto' }),
-        h('div', { class: 'mb-meta', text: (m.since ? `Reported ${m.since} · open ${ageText(m.since)}` : '') + (m.notes ? (m.since ? ' · ' : '') + m.notes : ''), dir: 'auto' }),
-        edit ? h('div', { class: 'mb-actions' }, btn('Mark as fixed', 'small ok', () => resolveForm(loc)), btn('Edit', 'small', () => maintenanceForm(loc))) : null) : null,
+      ext.placeSection(loc),
       h('div', { class: 'actions-row' },
         point ? h('a', { class: 'act primary', href: nav, target: '_blank', rel: 'noopener' }, ico('directions'), 'Directions') : null,
         act('Report', 'table', () => showInReport(loc.id)),
-        edit && !m ? act('Mark maintenance', 'wrench', () => maintenanceForm(loc), 'danger') : null,
+        can('createTicket') ? act('New ticket', 'ticket', () => ext.newTicket(loc), 'danger') : null,
         point ? act('Share', 'share', () => shareLocation(loc)) : null,
         point ? act('Copy coordinates', 'copy', () => copy(coords, 'Coordinates copied')) : null,
         edit ? act(point ? 'Edit' : 'Add map point', 'edit', () => (point ? locationForm(loc) : pickPointFor(loc)), point ? '' : 'primary') : null),
@@ -1540,7 +1402,7 @@
     const loc = locById(id); if (!loc) return;
     initMap();
     if (ui.hidden.has(loc.areaId)) { ui.hidden.delete(loc.areaId); prefs.set('hidden', [...ui.hidden]); }
-    if (ui.mapMaint && !loc.maint) ui.mapMaint = false;
+    if (ui.mapMaint && !hasOpen(loc)) ui.mapMaint = false;
     if (!ui.expanded.has(loc.areaId)) { ui.expanded.add(loc.areaId); prefs.set('expanded', [...ui.expanded]); }
     const prev = ui.selected;
     ui.selected = id;
@@ -1637,7 +1499,7 @@
       h('span', { class: 'result-ico', style: `background:${safeColor(a.color)};color:#fff`, html: ICON.area }),
       h('span', { class: 'meta' }, h('div', { class: 'name', text: a.name, dir: 'auto' }), h('div', { class: 'area', text: 'Area · ' + plural(Store.state.locations.filter((l) => l.areaId === a.id).length, 'room') })))));
     hits.slice(0, 50).forEach(({ l, a }) => out.push(h('button', { class: 'result', type: 'button', onclick: () => { sInput.blur(); selectLocation(l.id); } },
-      h('span', { class: 'result-ico', style: `color:${l.maint ? '#d93025' : safeColor(a.color)}`, html: l.maint ? ICON.wrench : ICON.pin }),
+      h('span', { class: 'result-ico', style: `color:${hasOpen(l) ? '#d93025' : safeColor(a.color)}`, html: hasOpen(l) ? ICON.ticket : ICON.pin }),
       h('span', { class: 'meta' }, h('div', { class: 'name', text: l.name, dir: 'auto' }),
         h('div', { class: 'area', text: a.name + (l.address ? ' · ' + l.address : '') + (hasPoint(l) ? '' : ' · no map point'), dir: 'auto' })))));
     if (!out.length) out.push(h('div', { class: 'empty-results', text: `No room or area matches "${raw}".` }));
@@ -1877,25 +1739,7 @@
   /* ================================================================== */
   /*  Account, share                                                     */
   /* ================================================================== */
-  $('#btnAccount').addEventListener('click', async () => {
-    if (Store.mode === 'local') {
-      openSheet({
-        title: 'Demo mode',
-        body: [h('p', { text: 'The report is saved in this browser only, so nobody else can see it yet.' }),
-          h('p', { text: 'To share it: create a free Firebase project, paste its settings into js/firebase-config.js, and publish the folder. README.md walks through every step. Use More ▸ Download backup first, then Import backup after going online.' })],
-        actions: [btn('OK', 'primary', closeSheet)],
-      });
-      return;
-    }
-    const u = Store.state.user;
-    if (!u) { try { await Store.signIn(); } catch (e) { toast('Sign-in failed: ' + (e.message || e.code)); } return; }
-    openSheet({
-      title: 'Account',
-      body: [h('p', { text: `Signed in as ${u.email}.` }),
-        h('p', { text: Store.canEdit() ? 'You can edit the report, mark maintenance, and add or delete areas, rooms and columns.' : 'This account can view but cannot edit. Ask the project owner to add your email to the editors list.' })],
-      actions: [btn('Sign out', 'ghost', async () => { await Store.signOut(); closeSheet(); toast('Signed out'); }), btn('Close', 'primary', closeSheet)],
-    });
-  });
+  $('#btnAccount').addEventListener('click', (e) => ext.accountClick(e.currentTarget));
 
   const appUrl = () => location.origin + location.pathname;
   async function shareUrl(url, title, text) {
@@ -1924,7 +1768,7 @@
     }
   }
   function writeError(e) {
-    if (e && e.code === 'permission-denied') return 'This account is not allowed to edit. Sign in with an editor account.';
+    if (e && e.code === 'permission-denied') return 'Your role is not allowed to do that.';
     return 'Could not save: ' + ((e && e.message) || 'unknown error');
   }
   Store.onError = (e) => toast(writeError(e));
@@ -1938,14 +1782,20 @@
   }, 100));
 
   const avatarIcon = $('#btnAccount').innerHTML;
-  Store.onAuth((u) => {
-    const b = $('#btnAccount');
+  let avatarSig = null;
+  function paintAvatar() {
+    const u = Store.state.user, b = $('#btnAccount');
+    const name = Store.myName ? Store.myName() : (u && (u.name || u.email)) || '';
+    const sig = [!!u, name, Store.role(), Store.mode].join('|');
+    if (sig === avatarSig) return;
+    avatarSig = sig;
     b.classList.toggle('signed-in', !!u);
-    if (u && (u.name || u.email)) b.textContent = (u.name || u.email).trim().charAt(0).toUpperCase();
-    else b.innerHTML = avatarIcon;
-    b.title = Store.mode === 'local' ? 'Demo mode' : u ? `Signed in as ${u.email}` : 'Sign in to edit';
-    b.setAttribute('aria-label', b.title);
-  });
+    const ini = String(name).trim().split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w.charAt(0).toUpperCase()).join('');
+    if (u && ini) b.textContent = ini; else b.innerHTML = avatarIcon;
+    b.title = u ? `${name} · ${Store.ROLE_LABEL[Store.role()] || Store.role()}${Store.mode === 'local' ? ' (demo)' : ''}` : 'Sign in';
+    b.setAttribute('aria-label', 'Account: ' + b.title);
+  }
+  Store.onAuth(paintAvatar);
 
   // One-time import link: ?import=data/<file>.json loads a backup file from this site's own data folder.
   // Only editors can use it, and only files under data/ on the same site.
@@ -1968,30 +1818,47 @@
     return true;
   }
 
-  // Open on the view from the link (#report, #maintenance, #map) or the last one used.
-  const startView = location.hash.replace('#', '');
-  setView(VIEWS[startView] ? startView : (location.hash.startsWith('#loc-') ? 'map' : prefs.get('view', 'report')), { hash: false });
+  // Shared with js/team.js, js/tickets.js and js/route.js.
+  window.App = {
+    h, fill, ico, illus, ICON, svg, btn, field, errorBox, showError, section, openSheet, closeSheet, confirmSheet,
+    openMenu, openPopover, closeMenu, toast, copy, writeError, download, prefs, ui, ext, can,
+    areaById, locById, hasPoint, hasOpen, topPriority, safeColor, plural, today, ageText, fmt, norm, PRI, colLabel,
+    setAreas, areaOk, toggleAreaChip, setView, showInReport, showOnMap, selectLocation, getPosition, showMe, startPick,
+    roomHead, codeColumn, isPhone, isDesktop, debounce, clamp, initMap, refreshMap, renderGrid, paintAvatar,
+    ILLUS_OK, ILLUS_TABLE, shareUrl, appUrl, VIEWS,
+    get map() { return map; },
+  };
 
-  Store.subscribe((s) => {
-    if (s.ready && ui.areas) { // drop deleted areas from the filter
-      const valid = [...ui.areas].filter(areaById);
-      if (valid.length !== ui.areas.size) { ui.areas = valid.length ? new Set(valid) : null; prefs.set('areas', ui.areas ? [...ui.areas] : null); }
-    }
-    renderGrid();
-    renderMaint();
-    refreshMap();
-    if (s.ready && !ui.booted) {
-      ui.booted = true;
-      importFromLink();
-      routeFromHash();
-      if (ui.view === 'map' && !ui.fittedOnce && !ui.selected) { ui.fittedOnce = true; fitAll(false); }
-      if (ui.view !== 'map') setHash('#' + ui.view);
-    }
-    if (sInput.value && map) runSearch();
-  });
-  Store.init();
+  // Boot after every script (team, tickets, route) has loaded and registered its hooks.
+  function boot() {
+    // Open on the view from the link (#report, #maintenance, #map, #dashboard) or the last one used.
+    const startView = location.hash.replace('#', '');
+    setView(VIEWS[startView] ? startView : (location.hash.startsWith('#loc-') ? 'map' : prefs.get('view', 'report')), { hash: false });
 
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    Store.subscribe((s) => {
+      if (s.ready && ui.areas) { // drop deleted areas from the filter
+        const valid = [...ui.areas].filter(areaById);
+        if (valid.length !== ui.areas.size) { ui.areas = valid.length ? new Set(valid) : null; prefs.set('areas', ui.areas ? [...ui.areas] : null); }
+      }
+      paintAvatar();
+      if (ui.view === 'dashboard' && Store.role() !== 'admin' && s.ready) setView('report');
+      renderGrid();
+      ext.renderMaint(); ext.onState();
+      refreshMap();
+      if (s.ready && !ui.booted) {
+        ui.booted = true;
+        importFromLink();
+        routeFromHash();
+        if (ui.view === 'map' && !ui.fittedOnce && !ui.selected) { ui.fittedOnce = true; fitAll(false); }
+        if (ui.view !== 'map') setHash('#' + ui.view);
+      }
+      if (sInput.value && map) runSearch();
+    });
+    Store.init();
+
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
   }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);
 })();

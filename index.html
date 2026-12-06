@@ -12,7 +12,7 @@
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>DMZ Locations</title>
-  <meta name="description" content="DMZ project report: every room, its location, its area and its maintenance status.">
+  <meta name="description" content="DMZ project report: every room, its location, its area, tickets and field routes.">
   <meta name="theme-color" content="#ffffff">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -41,13 +41,17 @@
         <span>Report</span>
       </button>
       <button class="tab" role="tab" id="tab-maintenance" data-view="maintenance" aria-selected="false">
-        <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L4 16.7 7.3 20l5.3-5.3a4 4 0 0 0 5.1-5.4l-2.4 2.4-2.6-.7-.7-2.6 2.7-2.1Z"/></svg>
-        <span>Maintenance</span>
+        <svg viewBox="0 0 24 24"><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5V10a2 2 0 0 0 0 4v2.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5V14a2 2 0 0 0 0-4Z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>
+        <span>Tickets</span>
         <span class="tab-badge" id="maintBadge" hidden>0</span>
       </button>
       <button class="tab" role="tab" id="tab-map" data-view="map" aria-selected="false">
         <svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.4"/></svg>
         <span>Map</span>
+      </button>
+      <button class="tab" role="tab" id="tab-dashboard" data-view="dashboard" aria-selected="false" hidden>
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="4" rx="1.5"/><rect x="13" y="10" width="7" height="10" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/></svg>
+        <span>Dashboard</span>
       </button>
     </nav>
     <div class="bar-actions">
@@ -69,7 +73,7 @@
         <button class="chip-toggle tb-filters-btn" id="btnFilters" aria-expanded="false" aria-controls="tbFilters">Filters <span class="count-badge" id="filterCount" hidden></span></button>
         <div class="tb-filters" id="tbFilters">
           <button class="chip-toggle" id="btnAreaFilter" aria-haspopup="dialog" aria-label="Filter by area"><span class="lbl" id="areaFilterLabel">All areas</span><span class="caret" aria-hidden="true">▼</span></button>
-          <button class="chip-toggle" id="fltMaint" aria-pressed="false">Needs maintenance</button>
+          <button class="chip-toggle" id="fltMaint" aria-pressed="false">Open tickets</button>
           <button class="chip-toggle" id="fltNoPoint" aria-pressed="false">No map point</button>
         </div>
         <span class="tb-spacer"></span>
@@ -101,19 +105,21 @@
     <div class="maint-inner">
       <div class="maint-head">
         <div>
-          <h1>Maintenance</h1>
+          <h1>Tickets</h1>
           <p class="sub" id="maintSub"></p>
         </div>
-        <button class="btn small primary" id="btnMarkMaint" hidden>+ Mark a point</button>
+        <div class="mh-actions" id="ticketActions"></div>
       </div>
-      <nav class="chips static" id="maintChips" aria-label="Filter maintenance by area"></nav>
+      <div id="routeToday"></div>
+      <div id="migrateBox"></div>
+      <div class="tk-filters" id="ticketFilters"></div>
+      <nav class="chips static" id="maintChips" aria-label="Filter tickets by area"></nav>
       <div id="maintList"></div>
-      <details class="maint-history" id="maintHistory">
-        <summary id="maintHistoryTitle">Fixed points</summary>
-        <div id="maintHistoryList"></div>
-      </details>
     </div>
   </section>
+
+  <!-- ============ Dashboard (admin) ============ -->
+  <section class="view maint-view dash-view" id="dashboardView" aria-labelledby="tab-dashboard" hidden></section>
 
   <!-- ============ Map view ============ -->
   <section class="view map-view" id="mapView" aria-labelledby="tab-map" hidden>
@@ -136,6 +142,9 @@
     <div class="map-tools">
       <button class="tool" id="btnLayers" aria-label="Map type" aria-expanded="false" title="Map type">
         <svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+      </button>
+      <button class="tool" id="btnRoute" aria-label="Plan route" title="Plan route" hidden>
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8 18h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/></svg>
       </button>
       <button class="tool" id="btnFit" aria-label="Show all rooms" title="Show all rooms">
         <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
@@ -183,6 +192,7 @@
       </div>
       <div class="place-view" id="placeView" hidden></div>
     </aside>
+    <aside class="route-panel" id="routePanel" aria-label="Route planner" hidden></aside>
   </section>
 
   <!-- ============ Shared overlays ============ -->
@@ -196,6 +206,8 @@
   </div>
   <div class="menu" id="menu" role="menu" hidden></div>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-label="Sign in" hidden></div>
+  <div class="print-area" id="printArea" aria-hidden="true"></div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="js/firebase-config.js"></script>
@@ -204,5 +216,8 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <script src="js/store.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/tickets.js"></script>
+  <script src="js/team.js"></script>
+  <script src="js/route.js"></script>
 </body>
 </html>
