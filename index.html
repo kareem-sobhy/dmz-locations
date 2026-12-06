@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <script>
+    // Apply the saved theme before anything draws, so the page never flashes the wrong colors.
+    (function () {
+      var t = 'system';
+      try { t = (JSON.parse(localStorage.getItem('dmz-prefs') || '{}').theme) || 'system'; } catch (e) {}
+      document.documentElement.setAttribute('data-theme', t === 'light' || t === 'dark' ? t : 'system');
+    })();
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DMZ Locations</title>
+  <meta name="description" content="DMZ project report: every room, its location, its area and its maintenance status.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="DMZ">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+Arabic:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- ============ App bar ============ -->
+  <header class="appbar">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" width="28" height="28">
+      <span class="brand-name">DMZ</span>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button class="tab" role="tab" id="tab-report" data-view="report" aria-selected="true">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5V20"/></svg>
+        <span>Report</span>
+      </button>
+      <button class="tab" role="tab" id="tab-maintenance" data-view="maintenance" aria-selected="false">
+        <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L4 16.7 7.3 20l5.3-5.3a4 4 0 0 0 5.1-5.4l-2.4 2.4-2.6-.7-.7-2.6 2.7-2.1Z"/></svg>
+        <span>Maintenance</span>
+        <span class="tab-badge" id="maintBadge" hidden>0</span>
+      </button>
+      <button class="tab" role="tab" id="tab-map" data-view="map" aria-selected="false">
+        <svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.4"/></svg>
+        <span>Map</span>
+      </button>
+    </nav>
+    <div class="bar-actions">
+      <button class="icon-btn" id="btnTheme" aria-label="Theme" aria-haspopup="menu" title="Theme"></button>
+      <button class="avatar" id="btnAccount" aria-label="Account" title="Sign in to edit">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.6"/><path d="M5.5 19.5c1.3-3.4 3.7-5 6.5-5s5.2 1.6 6.5 5"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ============ Report view ============ -->
+  <section class="view report-view" id="reportView" aria-labelledby="tab-report">
+    <div class="toolbar" id="toolbar">
+      <div class="tb-row">
+        <div class="tb-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+          <input id="reportSearch" type="search" placeholder="Search the report" autocomplete="off" dir="auto" aria-label="Search the report">
+        </div>
+        <button class="chip-toggle tb-filters-btn" id="btnFilters" aria-expanded="false" aria-controls="tbFilters">Filters <span class="count-badge" id="filterCount" hidden></span></button>
+        <div class="tb-filters" id="tbFilters">
+          <button class="chip-toggle" id="btnAreaFilter" aria-haspopup="dialog" aria-label="Filter by area"><span class="lbl" id="areaFilterLabel">All areas</span><span class="caret" aria-hidden="true">▼</span></button>
+          <button class="chip-toggle" id="fltMaint" aria-pressed="false">Needs maintenance</button>
+          <button class="chip-toggle" id="fltNoPoint" aria-pressed="false">No map point</button>
+        </div>
+        <span class="tb-spacer"></span>
+        <div class="tb-actions">
+          <button class="btn small primary" id="btnNewRoom" hidden>+ Room</button>
+          <button class="btn small tonal desk-only" id="btnNewColumn" aria-haspopup="menu" hidden>+ Column</button>
+          <button class="btn small tonal desk-only" id="btnAreas" hidden>Areas</button>
+          <button class="btn small" id="btnMore" aria-haspopup="menu" aria-label="More actions">More ▾</button>
+        </div>
+      </div>
+    </div>
+    <div class="bulk-bar" id="bulkBar" role="region" aria-label="Selected rows" hidden>
+      <span id="bulkCount"></span>
+      <span class="grow"></span>
+      <button class="btn small danger" id="bulkDelete" type="button">Delete selected</button>
+      <button class="btn small ghost" id="bulkClear" type="button">Clear selection</button>
+    </div>
+    <div class="summary" id="reportSummary" aria-live="polite"></div>
+    <div class="mode-note" id="modeNote" hidden></div>
+    <div class="grid-wrap" id="gridWrap">
+      <table class="grid" id="grid" role="grid" aria-label="Report"></table>
+      <div class="grid-empty" id="gridEmpty" hidden></div>
+    </div>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
+  </section>
+
+  <!-- ============ Maintenance view ============ -->
+  <section class="view maint-view" id="maintenanceView" aria-labelledby="tab-maintenance" hidden>
+    <div class="maint-inner">
+      <div class="maint-head">
+        <div>
+          <h1>Maintenance</h1>
+          <p class="sub" id="maintSub"></p>
+        </div>
+        <button class="btn small primary" id="btnMarkMaint" hidden>+ Mark a point</button>
+      </div>
+      <nav class="chips static" id="maintChips" aria-label="Filter maintenance by area"></nav>
+      <div id="maintList"></div>
+      <details class="maint-history" id="maintHistory">
+        <summary id="maintHistoryTitle">Fixed points</summary>
+        <div id="maintHistoryList"></div>
+      </details>
+    </div>
+  </section>
+
+  <!-- ============ Map view ============ -->
+  <section class="view map-view" id="mapView" aria-labelledby="tab-map" hidden>
+    <div id="map" aria-label="Map"></div>
+
+    <div class="topbar">
+      <div class="search" id="searchBox">
+        <button class="pill-btn" id="btnPanel" aria-label="Show areas and rooms" title="Areas and rooms">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <input id="searchInput" type="search" placeholder="Search rooms or areas" autocomplete="off" dir="auto">
+        <button class="pill-btn" id="searchClear" aria-label="Clear search" hidden>
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="search-results" id="searchResults" hidden></div>
+      <nav class="chips" id="chips" aria-label="Filter by area"></nav>
+    </div>
+
+    <div class="map-tools">
+      <button class="tool" id="btnLayers" aria-label="Map type" aria-expanded="false" title="Map type">
+        <svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+      </button>
+      <button class="tool" id="btnFit" aria-label="Show all rooms" title="Show all rooms">
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+      <div class="layers-pop" id="layersPop" hidden>
+        <div class="layers-title">Map type</div>
+        <div class="layers-grid" id="layersGrid"></div>
+      </div>
+    </div>
+
+    <div class="fab-col">
+      <button class="fab" id="btnLocate" aria-label="Show my location" title="Your location">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" class="fill"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22"/></svg>
+      </button>
+      <button class="fab fab-primary" id="btnAdd" aria-label="Add room" title="Add room" hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+
+    <div class="pick-banner" id="pickBanner" hidden>
+      <div class="pick-pin" aria-hidden="true">
+        <svg viewBox="0 0 30 40"><path d="M15 0C6.7 0 0 6.6 0 14.8 0 25.6 15 40 15 40s15-14.4 15-25.2C30 6.6 23.3 0 15 0Z"/><circle cx="15" cy="14.5" r="5.5"/></svg>
+      </div>
+      <div class="pick-card">
+        <strong id="pickTitle">Choose the room's location</strong>
+        <span>Drag the map to put the pin on the room, or tap the spot.</span>
+        <div class="row">
+          <button class="btn ghost" id="pickCancel">Cancel</button>
+          <button class="btn ghost" id="pickGps">Use my GPS</button>
+          <button class="btn primary" id="pickConfirm">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <aside class="panel" id="panel" aria-label="Areas and rooms">
+      <div class="panel-grip" id="panelGrip" aria-hidden="true"><span></span></div>
+      <div class="home-view" id="homeView">
+        <div class="panel-head">
+          <div>
+            <h1>Areas</h1>
+            <p class="sub" id="statsLine">Loading…</p>
+          </div>
+        </div>
+        <div class="area-list" id="areaList"></div>
+      </div>
+      <div class="place-view" id="placeView" hidden></div>
+    </aside>
+  </section>
+
+  <!-- ============ Shared overlays ============ -->
+  <div class="scrim" id="scrim" hidden></div>
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true" hidden>
+    <form id="sheetForm" novalidate>
+      <h2 id="sheetTitle"></h2>
+      <div id="sheetBody"></div>
+      <div class="sheet-actions" id="sheetActions"></div>
+    </form>
+  </div>
+  <div class="menu" id="menu" role="menu" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="js/firebase-config.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

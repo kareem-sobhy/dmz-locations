@@ -1,0 +1,8 @@
+# Never upload: report details (serial numbers, contracts) live here.
+data/
+*.xlsx
+*.xls
+
+# Local-only tools and settings
+serve.ps1
+.claude/

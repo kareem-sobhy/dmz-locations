@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// DMZ Locations — who can do what.
+// Anyone with the app link can VIEW areas and locations.
+// Only the Google accounts listed in isEditor() can ADD / EDIT / DELETE.
+// Keep this list the same as ADMIN_EMAILS in js/firebase-config.js.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isEditor() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'astronicinstrumentationvalue@gmail.com'
+          // , 'teammate@gmail.com'
+        ];
+    }
+
+    function validArea() {
+      let d = request.resource.data;
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 80
+        && d.color is string && d.color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function validLocation() {
+      let d = request.resource.data;
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 120
+        && d.areaId is string
+        && (!('address' in d) || (d.address is string && d.address.size() <= 200))
+        && (d.lat == null || (d.lat is number && d.lat >= -90 && d.lat <= 90))
+        && (d.lng == null || (d.lng is number && d.lng >= -180 && d.lng <= 180))
+        && (!('values' in d) || (d.values is map && d.values.size() <= 200))
+        && (!('maint' in d) || d.maint == null || d.maint is map)
+        && (!('maintLog' in d) || (d.maintLog is list && d.maintLog.size() <= 50));
+    }
+
+    // settings/columns: { columns: [{id, label}], labels: {builtInKey: header}, hidden: [builtInKey] }
+    function validSettings() {
+      let d = request.resource.data;
+      return (!('columns' in d) || (d.columns is list && d.columns.size() <= 120))
+        && (!('labels' in d) || (d.labels is map && d.labels.size() <= 10))
+        && (!('hidden' in d) || (d.hidden is list && d.hidden.size() <= 10));
+    }
+
+    match /settings/{id} {
+      allow read: if true;
+      allow create, update: if isEditor() && validSettings();
+      allow delete: if isEditor();
+    }
+
+    match /areas/{id} {
+      allow read: if true;
+      allow create, update: if isEditor() && validArea();
+      allow delete: if isEditor();
+    }
+
+    match /locations/{id} {
+      allow read: if true;
+      allow create, update: if isEditor() && validLocation();
+      allow delete: if isEditor();
+    }
+  }
+}
