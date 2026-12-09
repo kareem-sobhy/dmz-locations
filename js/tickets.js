@@ -162,8 +162,6 @@
       })),
       h('div', { class: 'tk-tools' },
         h('div', { class: 'tb-search tk-search' }, h('span', { html: A.ICON.search || '', style: 'display:contents' }), search),
-        h('button', { type: 'button', id: 'tkAreas', class: 'chip-toggle' + (ui.areas ? ' on' : ''), 'aria-haspopup': 'dialog', 'aria-label': 'Filter by area', onclick: (e) => A.areaFilterPopover(e.currentTarget) },
-          h('span', { class: 'lbl', text: A.areaFilterText(), dir: 'auto' }), h('span', { class: 'caret', 'aria-hidden': 'true', text: '▼' })),
         S.can('viewAllTickets') ? h('button', { type: 'button', class: 'chip-toggle', 'aria-pressed': String(F.mine), text: 'Assigned to me', onclick: () => set('mine')(!F.mine) }) : null,
         select('tkPri', 'Priority', F.pri, [['', 'Any priority'], ...Object.entries(A.PRI).map(([k, p]) => [k, p.label])], set('pri')),
         h('button', { type: 'button', id: 'tkMore', class: 'chip-toggle' + (n ? ' on' : ''), 'aria-haspopup': 'dialog', onclick: (e) => moreFilters(e.currentTarget) },
@@ -189,8 +187,17 @@
     ], 'pop mf-pop');
   }
 
-  // Areas are picked from one dropdown in the filter row (shared with the Report and the Map).
-  function renderChips() { fill($('#maintChips')); $('#maintChips').hidden = true; }
+  function renderChips() {
+    const nav = $('#maintChips');
+    const count = (aid) => tickets().filter((t) => isActive(t) && ((roomOf(t) || {}).areaId || t.areaId) === aid).length;
+    fill(nav,
+      h('button', { type: 'button', class: 'chip' + (!ui.areas ? ' active' : ''), 'aria-pressed': String(!ui.areas), onclick: () => A.setAreas(null) }, 'All areas'),
+      S.state.areas.map((a) => {
+        const on = !!ui.areas && ui.areas.has(a.id), n = count(a.id);
+        return h('button', { type: 'button', class: 'chip' + (on ? ' active' : ''), 'aria-pressed': String(on), onclick: () => A.toggleAreaChip(a.id) },
+          h('span', { class: 'dot-c', style: `background:${A.safeColor(a.color)}` }), h('span', { text: a.name, dir: 'auto' }), n ? h('span', { class: 'chip-n', text: String(n) }) : null);
+      }));
+  }
 
   function card(t) {
     const r = roomOf(t), a = areaOf(t);

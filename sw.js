@@ -1,13 +1,15 @@
 // Service worker: lets the installed app open without signal.
 // - App files: network first, fall back to the saved copy.
 // - Map tiles you have already viewed: saved copy first (up to ~3000 tiles).
-const APP_CACHE = 'dmz-app-v9';
+// The cache is named after js/version.js, so a new version always starts with fresh files.
+importScripts('js/version.js');
+const APP_CACHE = 'dmz-app-' + (self.APP_VERSION || '0');
 const TILE_CACHE = 'dmz-tiles-v2';
 const MAX_TILES = 3000;
-const APP_FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/store.js', 'js/tickets.js', 'js/team.js', 'js/route.js', 'js/firebase-config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const APP_FILES = ['./', 'index.html', 'js/version.js', 'css/style.css', 'js/app.js', 'js/store.js', 'js/tickets.js', 'js/team.js', 'js/route.js', 'js/firebase-config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(APP_FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(APP_FILES.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => ![APP_CACHE, TILE_CACHE].includes(k)).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
@@ -34,7 +36,9 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  e.respondWith(fetch(req).then((res) => {
+  // Our own files skip the browser's short-term HTTP cache, so an update shows up right away.
+  const own = req.url.startsWith(self.location.origin);
+  e.respondWith(fetch(req, own ? { cache: 'no-cache' } : undefined).then((res) => {
     if (res.ok && (req.url.startsWith(self.location.origin) || /cdnjs|gstatic|fonts\.googleapis/.test(req.url))) {
       const copy = res.clone();
       caches.open(APP_CACHE).then((c) => c.put(req, copy));

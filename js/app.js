@@ -82,6 +82,7 @@
     filter: svg('<path d="M4 6h16M7 12h10M10 18h4"/>'),
     flag: svg('<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>'),
     clock: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
+    update: svg('<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.5h-4.5"/>'),
   };
   const ILLUS_TABLE = '<svg class="illus" viewBox="0 0 140 104" aria-hidden="true"><rect class="soft" x="8" y="10" width="104" height="80" rx="8"/><rect x="8" y="10" width="104" height="80" rx="8"/><path d="M8 30h104M8 50h104M8 70h104M40 10v80"/><circle class="soft" cx="104" cy="74" r="16"/><circle class="accent" cx="104" cy="74" r="16"/><path class="accent" d="m116 86 12 12" stroke-width="3"/></svg>';
   const ILLUS_OK = '<svg class="illus" viewBox="0 0 140 104" aria-hidden="true"><circle class="soft" cx="70" cy="52" r="40"/><circle cx="70" cy="52" r="40"/><path d="m52 53 12 12 24-26" stroke-width="4"/></svg>';
@@ -1213,6 +1214,7 @@
       edit ? { label: 'Import backup…', onclick: () => $('#importFile').click() } : null,
       '-',
       { label: 'Share app link', onclick: () => shareUrl(appUrl(), 'DMZ Projects') },
+      { label: `Check for updates (version ${RUNNING})`, onclick: () => checkForUpdate(true) },
     ]);
   });
 
@@ -2002,7 +2004,7 @@
     areaById, locById, hasPoint, hasOpen, topPriority, safeColor, plural, today, ageText, fmt, norm, PRI, colLabel,
     setAreas, areaOk, toggleAreaChip, areaFilterPopover, areaFilterText, setView, showInReport, showOnMap, selectLocation, getPosition, showMe, startPick,
     roomHead, codeColumn, roomCode, roomLabel, ticketRoom, ticketLabel, parseMapLink, yesNo, colType, isPhone, isDesktop, debounce, clamp, initMap, refreshMap, renderGrid, paintAvatar,
-    ILLUS_OK, ILLUS_TABLE, shareUrl, appUrl, VIEWS,
+    ILLUS_OK, ILLUS_TABLE, shareUrl, appUrl, VIEWS, checkForUpdate, get version() { return RUNNING; },
     get map() { return map; },
   };
 
@@ -2036,6 +2038,56 @@
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('sw.js').catch(() => {});
     }
+    // Look for a new version soon after opening, whenever the app comes back to the screen, and every 10 minutes.
+    setTimeout(() => checkForUpdate(false), 5000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(false); });
+    setInterval(() => checkForUpdate(false), 10 * 60 * 1000);
   }
+
+  /* ================================================================== */
+  /*  Updates: js/version.js holds the version; a newer one on the site   */
+  /*  shows the "Update" button, which reloads every device onto it.      */
+  /* ================================================================== */
+  const RUNNING = String(window.APP_VERSION || '0');
+  let latest = null, checking = null;
+  function checkForUpdate(manual) {
+    if (checking) return checking;
+    if (!navigator.onLine) { if (manual) toast('You are offline. Connect to the internet to check for updates.'); return Promise.resolve(false); }
+    checking = fetch('js/version.js?t=' + Date.now(), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then((txt) => {
+        const m = txt.match(/APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+        latest = m ? m[1] : null;
+        const newer = !!latest && latest !== RUNNING;
+        $('#btnUpdate').hidden = !newer;
+        if (newer) $('#btnUpdate').title = `Version ${latest} is ready (you have ${RUNNING}). Tap to update.`;
+        if (manual) {
+          if (newer) applyUpdate();
+          else toast(`You have the latest version (${RUNNING}).`);
+        }
+        return newer;
+      })
+      .catch(() => { if (manual) toast('Could not check for updates. Try again in a moment.'); return false; })
+      .finally(() => { checking = null; });
+    return checking;
+  }
+  async function applyUpdate() {
+    if (!$('#sheet').hidden && !(await confirmSheet({ title: 'Update now?', message: 'The app reloads to the new version. Anything you have not saved in the open form is lost.', confirmLabel: 'Update', danger: false }))) return;
+    const b = $('#btnUpdate'); b.disabled = true; b.classList.add('busy');
+    toast('Updating to the latest version…');
+    commitEdit();
+    try {
+      // Fetch the new service worker, throw away the saved copies of the old files, then reload.
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg) {
+        await reg.update().catch(() => {});
+        const waiting = reg.installing || reg.waiting;
+        if (waiting) await new Promise((res) => { const t = setTimeout(res, 4000); waiting.addEventListener('statechange', () => { if (waiting.state === 'activated') { clearTimeout(t); res(); } }); });
+      }
+      if (window.caches) { const keys = await caches.keys(); await Promise.all(keys.filter((k) => k.startsWith('dmz-app-')).map((k) => caches.delete(k))); }
+    } catch (e) { /* reload anyway */ }
+    location.reload();
+  }
+  $('#btnUpdate').addEventListener('click', applyUpdate);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);
 })();

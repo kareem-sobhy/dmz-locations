@@ -164,6 +164,7 @@
       isPasswordUser() || S.mode === 'local' ? menuBtn('lock', 'Change password', () => changePasswordSheet()) : null,
       r === 'admin' ? menuBtn('user', 'Dashboard', () => A.setView('dashboard')) : null,
       S.mode === 'local' ? menuBtn('user', 'Sign in as another demo user', () => showLogin()) : null,
+      menuBtn('update', `Check for updates (version ${A.version})`, () => A.checkForUpdate(true)),
       h('hr'),
       menuBtn('logout', 'Sign out', async () => { await S.signOut(); toast('Signed out'); if (ui.view === 'dashboard') A.setView('report'); gate(); }),
     ], 'acct-pop');

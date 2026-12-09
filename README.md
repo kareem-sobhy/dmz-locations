@@ -12,6 +12,7 @@ Everyone signs in with a **username and password** that an admin creates (Google
 It installs on Android and iPhone home screens like a normal app and opens without signal using the last saved data.
 
 **Light / dark mode:** the sun/moon button (top right) chooses Light, Dark or System.
+**Updates:** when a newer version is published, open copies of the app show a pulsing **Update** button (top right) within a few minutes; tapping it reloads onto the new version. Anyone can also use **Check for updates** in the avatar menu or **More**. *Publishing an update:* change the number in `js/version.js` (for example `3.1.0` → `3.1.1`) together with your other changes, then push.
 **Area filter:** the areas you pick are shared by the Report, Tickets and Map tabs.
 
 ---

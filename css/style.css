@@ -1131,3 +1131,13 @@ body.gated { overflow: hidden; }
   .tk-sec { flex-direction: column; gap: 3px; height: 54px; padding: 0 4px; font-size: 12.5px; min-width: 0; }
 }
 @media (max-width: 400px) { .brand { display: none; } }
+
+/* Update button: shows in the top bar only when a newer version is on the site */
+.update-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px 0 10px; margin-inline-end: 4px; border: 0; border-radius: var(--r-pill); background: var(--grad); color: #fff; font-weight: 700; font-size: var(--fs-sm); box-shadow: 0 4px 12px -2px rgba(79, 70, 229, .5); animation: update-pulse 2s ease-in-out infinite; white-space: nowrap; }
+.update-btn svg { width: 17px; height: 17px; stroke-width: 2.2; }
+.update-btn:hover { filter: brightness(1.08); }
+.update-btn.busy svg { animation: update-spin .9s linear infinite; }
+.update-btn:disabled { cursor: default; }
+@keyframes update-pulse { 50% { box-shadow: 0 0 0 6px rgba(79, 70, 229, .18), 0 4px 12px -2px rgba(79, 70, 229, .5); } }
+@keyframes update-spin { to { transform: rotate(360deg); } }
+@media (max-width: 420px) { .update-btn span { display: none; } .update-btn { width: 34px; padding: 0; justify-content: center; } }
