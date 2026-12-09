@@ -1,4 +1,4 @@
-/* DMZ Locations — route planning (Map ▸ Route)
+/* DMZ Projects — route planning (Map ▸ Route)
  * Pick a day and a technician, add ticket stops, optimise the order (nearest neighbour + 2-opt on
  * straight-line distance × 1.3), see numbered pins and a line on the map, open the route in
  * Google Maps (legs of at most 9 waypoints), save it to routes/{date}_{uid}, and mark stops visited.
@@ -172,8 +172,8 @@
           return h('label', { class: 'check' + (ok ? '' : ' disabled') },
             h('input', { type: 'checkbox', checked: chosen.has(t.id), disabled: ok ? null : true, onchange: (e) => (e.target.checked ? chosen.add(t.id) : chosen.delete(t.id)) }),
             h('span', { class: 'sp-t' },
-              h('span', {}, h('b', { text: t.number + ' ' }), h('span', { text: t.title, dir: 'auto' })),
-              h('span', { class: 'muted small', text: [(l ? l.name : 'Deleted room'), t.plannedVisitDate ? 'visit ' + A.fmtDay(t.plannedVisitDate) : '', ok ? '' : 'no map point: can’t route'].filter(Boolean).join(' · '), dir: 'auto' })),
+              h('span', {}, h('b', { text: A.ticketRoom(t) + ' · ', dir: 'auto' }), h('span', { text: t.title, dir: 'auto' })),
+              h('span', { class: 'muted small', text: [t.number, (l ? l.name : 'Deleted room'), t.plannedVisitDate ? 'visit ' + A.fmtDay(t.plannedVisitDate) : '', ok ? '' : 'no map point: can’t route'].filter(Boolean).join(' · '), dir: 'auto' })),
             A.priPill(t.priority), A.isOverdue(t) ? h('span', { class: 'st st-overdue', text: 'Overdue' }) : null);
         })) : h('p', { class: 'muted', text: all ? 'There are no open tickets.' : 'No open tickets are assigned to this person.' }));
     };
@@ -249,26 +249,51 @@
   }
 
   /* ---------------- map layer ---------------- */
+  // R.hl: index (in R.stops) of the highlighted stop, shared by the list and the map markers.
+  R.hl = -1;
+  const markers = new Map();
+  const pinHtml = (n, cls, hl) => `<div class="rpin${cls}${hl ? ' rpin-hl' : ''}"><span>${n}</span></div>`;
   function drawMap() {
     const map = A.map;
     if (!map || !window.L) return;
     if (!R.layer) R.layer = L.layerGroup();
-    R.layer.clearLayers();
+    R.layer.clearLayers(); markers.clear();
     if (!R.open) { R.layer.remove(); return; }
     R.layer.addTo(map);
     const L2 = legs();
-    if (L2.seq.length > 1) L.polyline(L2.seq.map((p) => [p.lat, p.lng]), { color: '#1a73e8', weight: 4, opacity: 0.8, dashArray: R.road ? null : '8 6' }).addTo(R.layer);
+    if (L2.seq.length > 1) {
+      const pts = L2.seq.map((p) => [p.lat, p.lng]);
+      // A white casing under a thick coloured line reads well on both the street and satellite maps.
+      L.polyline(pts, { color: '#ffffff', weight: 10, opacity: 0.9, lineJoin: 'round', lineCap: 'round', interactive: false }).addTo(R.layer);
+      L.polyline(pts, { color: '#4f46e5', weight: 6, opacity: 0.95, lineJoin: 'round', lineCap: 'round', dashArray: R.road ? null : '1 0', interactive: false }).addTo(R.layer);
+    }
     const st = startPoint();
-    if (st) L.marker([st.lat, st.lng], { icon: L.divIcon({ className: '', html: '<div class="rpin rpin-start">S</div>', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2000, title: 'Start' }).addTo(R.layer);
+    if (st) L.marker([st.lat, st.lng], { icon: L.divIcon({ className: '', html: '<div class="rpin rpin-start"><span>S</span></div>', iconSize: [32, 32], iconAnchor: [16, 16] }), zIndexOffset: 2000, title: 'Start: ' + (st.name || '') }).addTo(R.layer);
     let n = 0;
-    R.stops.forEach((s) => {
+    R.stops.forEach((s, i) => {
       const p = pointOf(s.roomId); if (!p) return;
       n++;
       const t = ticketById(s.ticketId), l = A.locById(s.roomId);
-      const m = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html: `<div class="rpin${s.visited ? ' rpin-done' : ''}${isUrgent(t) ? ' rpin-urgent' : ''}">${n}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2100, title: `${n}. ${l ? l.name : ''}` });
-      m.on('click', () => { if (t) A.openTicket(t.id); });
+      const cls = (s.visited ? ' rpin-done' : '') + (isUrgent(t) ? ' rpin-urgent' : '');
+      const m = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html: pinHtml(n, cls, R.hl === i), iconSize: [32, 32], iconAnchor: [16, 16] }), zIndexOffset: R.hl === i ? 3000 : 2100, title: `${n}. ${l ? A.roomLabel(l) : ''}` });
+      m.on('click', () => highlight(i, { from: 'map' }));
       m.addTo(R.layer);
+      markers.set(i, { m, n, cls });
     });
+  }
+  // Highlight one stop in the list and on the map. from: 'map' scrolls the list, 'list' pans the map.
+  function highlight(i, { from } = {}) {
+    const prev = R.hl;
+    R.hl = prev === i && from === 'list' ? -1 : i;
+    [prev, R.hl].forEach((k) => {
+      const mk = markers.get(k);
+      if (mk) { mk.m.setIcon(L.divIcon({ className: '', html: pinHtml(mk.n, mk.cls, R.hl === k), iconSize: [32, 32], iconAnchor: [16, 16] })); mk.m.setZIndexOffset(R.hl === k ? 3000 : 2100); }
+    });
+    document.querySelectorAll('#routeStops .r-stop').forEach((li) => li.classList.toggle('hl', Number(li.dataset.i) === R.hl));
+    if (R.hl < 0) return;
+    const p = pointOf((R.stops[R.hl] || {}).roomId);
+    if (from === 'list' && p && A.map) A.map.panTo([p.lat, p.lng], { animate: true });
+    if (from === 'map') { const li = document.querySelector(`#routeStops [data-i="${R.hl}"]`); if (li) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
   }
   function fitRoute() {
     const map = A.map; const L2 = legs();
@@ -322,55 +347,104 @@
     if (roomSel) roomSel.value = R.start.roomId;
     const L2 = legs(), T = totals();
     const links = gmapsLinks();
+    const road = R.road && R.road.sig === routeSig();
+    const speed = S.state.app.avgSpeedKmh || 25;
     let leg = 0, n = 0;
     const stopItems = R.stops.map((s, i) => {
       const t = ticketById(s.ticketId), l = A.locById(s.roomId), p = pointOf(s.roomId);
+      const a = l && A.areaById(l.areaId);
       let km = null;
-      if (p) { n++; const idx = L2.fromStart ? leg : leg - 1; km = idx >= 0 ? (R.road && R.road.sig === routeSig() ? R.road.legs[idx] : L2.km[idx]) : null; leg++; }
-      return h('li', { class: 'r-stop' + (s.visited ? ' visited' : '') + (p ? '' : ' no-route'), 'data-i': String(i) },
-        h('button', { type: 'button', class: 'r-drag', 'aria-label': `Move stop ${i + 1}. Use arrow keys.`, title: 'Drag, or use the arrow keys', html: A.ICON.drag || '⋮⋮',
-          onkeydown: (e) => { if (e.key === 'ArrowUp') { e.preventDefault(); move(i, -1); } else if (e.key === 'ArrowDown') { e.preventDefault(); move(i, 1); } },
-          onpointerdown: (e) => startDrag(e, i) }),
-        h('span', { class: 'r-n' + (p ? '' : ' x'), text: p ? String(n) : '!' }),
-        h('div', { class: 'r-main' },
-          h('button', { type: 'button', class: 'link r-title', onclick: () => (t ? A.openTicket(t.id) : A.selectLocation(s.roomId)) },
-            h('span', { text: (l ? l.name : 'Deleted room'), dir: 'auto' })),
-          h('div', { class: 'muted small' }, t ? h('span', { text: `${t.number} · ${t.title}`, dir: 'auto' }) : null,
-            !p ? h('span', { class: 'warn-t', text: ' · no map point: can’t route' }) : km != null ? h('span', { text: ' · ' + fmtKm(km) }) : null)),
-        t && A.priPill ? A.priPill(t.priority) : null,
-        h('button', { type: 'button', class: 'btn small ' + (s.visited ? 'ok' : 'ghost'), 'aria-pressed': String(s.visited), onclick: () => markVisited(i), text: s.visited ? 'Visited ✓' : 'Visited' }),
-        h('button', { type: 'button', class: 'icon-btn small', 'aria-label': 'Remove stop', html: A.ICON.close, onclick: () => { R.stops.splice(i, 1); change(); } }));
+      if (p) { n++; const idx = L2.fromStart ? leg : leg - 1; km = idx >= 0 ? (road ? R.road.legs[idx] : L2.km[idx]) : null; leg++; }
+      const code = l ? A.roomCode(l) : '';
+      return h('li', { class: 'r-stop' + (s.visited ? ' visited' : '') + (p ? '' : ' no-route') + (R.hl === i ? ' hl' : ''), 'data-i': String(i), style: a ? `--area:${A.safeColor(a.color)}` : null },
+        // Distance and time from the previous stop, drawn on the line between the two.
+        p && km != null ? h('div', { class: 'r-leg', 'aria-label': `${fmtKm(km)}, about ${fmtMin((km / speed) * 60)} from the previous stop` },
+          h('span', { text: fmtKm(km) }), h('span', { text: '·' }), h('span', { text: fmtMin((km / speed) * 60) })) : null,
+        h('div', { class: 'r-card' },
+          h('button', { type: 'button', class: 'r-drag', 'aria-label': `Move stop ${i + 1}. Use arrow keys.`, title: 'Drag to reorder, or use the arrow keys', html: A.ICON.drag || '⋮⋮',
+            onkeydown: (e) => { if (e.key === 'ArrowUp') { e.preventDefault(); move(i, -1); } else if (e.key === 'ArrowDown') { e.preventDefault(); move(i, 1); } },
+            onpointerdown: (e) => startDrag(e, i) }),
+          h('button', { type: 'button', class: 'r-n' + (p ? '' : ' x') + (s.visited ? ' done' : '') + (isUrgent(t) ? ' urgent' : ''), text: p ? String(n) : '!', 'aria-label': p ? `Show stop ${n} on the map` : 'No map point', onclick: () => p && highlight(i, { from: 'list' }) }),
+          h('div', { class: 'r-main', onclick: (e) => { if (!e.target.closest('button')) highlight(i, { from: 'list' }); } },
+            h('div', { class: 'r-line1' },
+              code ? h('span', { class: 'room-code', text: code, dir: 'auto' }) : null,
+              h('button', { type: 'button', class: 'r-title', onclick: () => (t ? A.openTicket(t.id) : A.selectLocation(s.roomId)), title: t ? 'Open the ticket' : 'Show the room' },
+                h('span', { text: l ? l.name : 'Deleted room', dir: 'auto' }))),
+            h('div', { class: 'r-line2' },
+              a ? h('span', { class: 'area-tag' }, h('i', { style: `background:${A.safeColor(a.color)}` }), h('span', { text: a.name, dir: 'auto' })) : null,
+              t ? h('span', { class: 'r-prob', text: t.title, dir: 'auto' }) : null,
+              !p ? h('span', { class: 'warn-t', text: 'No map point: can’t route' }) : null)),
+          h('div', { class: 'r-side' },
+            t && A.priPill ? A.priPill(t.priority) : null,
+            h('div', { class: 'r-acts' },
+              h('button', { type: 'button', class: 'r-visit' + (s.visited ? ' on' : ''), 'aria-pressed': String(s.visited), title: s.visited ? 'Visited' : 'Mark visited', 'aria-label': s.visited ? 'Visited' : 'Mark visited', html: A.ICON.check, onclick: () => markVisited(i) }),
+              h('button', { type: 'button', class: 'r-del', 'aria-label': 'Remove stop', title: 'Remove stop', html: A.ICON.close, onclick: () => { R.stops.splice(i, 1); if (R.hl === i) R.hl = -1; else if (R.hl > i) R.hl--; change(); } })))));
     });
+    const st = startPoint();
+    const lastStop = [...R.stops].reverse().find((s) => pointOf(s.roomId));
+    const lastRoom = lastStop && A.locById(lastStop.roomId);
+    const finish = R.returnToStart && st ? st.name : lastRoom ? (A.roomCode(lastRoom) || lastRoom.name) : '—';
+    const visited = R.stops.filter((s) => s.visited).length;
+    const stat = (k, v, sub) => h('div', { class: 'rs-stat' }, h('b', { text: v }), h('span', { text: k }), sub ? h('small', { text: sub }) : null);
+    const summary = h('section', { class: 'r-summary', 'aria-label': 'Route summary' },
+      h('div', { class: 'rs-stats' },
+        stat('stops', String(R.stops.length), visited ? `${visited} visited` : ''),
+        stat(T.road ? 'road distance' : 'distance', R.stops.length ? fmtKm(T.km) : '0 km'),
+        stat('total time', R.stops.length ? fmtMin(T.total) : '0 min', R.stops.length ? `${fmtMin(T.driveMin)} driving` : '')),
+      h('div', { class: 'rs-ends' },
+        h('span', { class: 'rs-end' }, h('i', { class: 'rs-dot start' }), h('span', { text: st ? st.name : R.start.type === 'gps' ? 'Waiting for GPS…' : 'Choose a start', dir: 'auto' })),
+        h('span', { class: 'rs-arrow', 'aria-hidden': 'true', text: '→' }),
+        h('span', { class: 'rs-end' }, h('i', { class: 'rs-dot finish' }), h('span', { text: finish, dir: 'auto' }))),
+      R.stops.length && !T.road ? h('p', { class: 'rs-note', text: `Estimated: straight line × ${ROAD_FACTOR} at ${speed} km/h, ${S.state.app.minutesPerStop || 0} min per stop.` }) : null);
+    const gmaps = links.length ? (links.length === 1
+      ? h('a', { class: 'btn small primary', href: links[0].url, target: '_blank', rel: 'noopener' }, ico('directions'), 'Google Maps')
+      : h('button', { type: 'button', class: 'btn small primary', 'aria-haspopup': 'menu', onclick: (e) => A.openMenu(e.currentTarget, [{ title: `Google Maps allows ${GMAPS_WAYPOINTS} stops per link` }, ...links.map((lk, k) => ({ label: `Part ${k + 1} (${lk.n} stops)`, onclick: () => window.open(lk.url, '_blank', 'noopener') }))]) }, ico('directions'), `Google Maps (${links.length} parts)`)) : null;
     fill(panel,
       h('div', { class: 'rp-head' },
-        h('h2', { text: 'Plan route' }),
-        R.dirty ? h('span', { class: 'st st-waiting', text: 'Not saved' }) : null,
+        h('span', { class: 'rp-ico', html: A.ICON.route }),
+        h('div', { class: 'rp-titles' }, h('h2', { text: 'Route planner' }), h('span', { class: 'muted small', text: [A.fmtDay ? A.fmtDay(R.date) : R.date, (people().find((u) => u.uid === R.uid) || {}).name].filter(Boolean).join(' · ') })),
+        R.dirty ? btn('Save', 'small primary', () => save(false)) : h('span', { class: 'st st-done', text: 'Saved ✓' }),
         h('button', { type: 'button', class: 'close-btn', 'aria-label': 'Close route planner', html: A.ICON.close, onclick: closePanel })),
       h('div', { class: 'rp-body' },
-        h('div', { class: 'field-row' }, h('div', { class: 'field' }, h('label', { for: 'rtDate', text: 'Day' }), date), h('div', { class: 'field' }, h('label', { for: 'rtWho', text: 'Technician' }), who)),
-        h('div', { class: 'field-row' }, h('div', { class: 'field' }, h('label', { for: 'rtStart', text: 'Start' }), startSel), roomSel ? h('div', { class: 'field' }, h('label', { for: 'rtStartRoom', text: 'Start room' }), roomSel) : null),
-        R.start.type === 'gps' && !R.gps ? h('p', { class: 'muted small' }, 'Waiting for GPS… ', h('button', { type: 'button', class: 'link', text: 'Try again', onclick: () => locate() })) : null,
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: R.returnToStart, onchange: (e) => { R.returnToStart = e.target.checked; change(); } }), h('span', { text: 'Return to start at the end' })),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: R.priorityFirst, onchange: (e) => { R.priorityFirst = e.target.checked; change(); } }), h('span', { text: 'High priority and overdue first' })),
-        h('div', { class: 'row wrap' },
-          btn('+ Add stops', 'small tonal', addStopsSheet),
-          R.stops.length > 1 ? btn('Optimise order', 'small primary', optimise) : null,
-          R.stops.length ? btn('Show on map', 'small ghost', fitRoute) : null),
-        R.loading ? h('p', { class: 'muted', text: 'Loading route…' }) : R.stops.length ? h('ol', { class: 'r-stops', id: 'routeStops' }, stopItems)
-          : h('div', { class: 'maint-empty small' }, h('p', { text: 'No stops yet. Add the tickets to visit on this day.' })),
-        R.stops.length ? h('div', { class: 'r-totals' },
-          h('div', {}, h('span', { class: 'k', text: T.road ? 'Road distance' : 'Distance (est.)' }), h('b', { text: fmtKm(T.km) })),
-          h('div', {}, h('span', { class: 'k', text: 'Driving' }), h('b', { text: fmtMin(T.driveMin) })),
-          h('div', {}, h('span', { class: 'k', text: `Stops (${S.state.app.minutesPerStop} min each)` }), h('b', { text: fmtMin(T.stopMin) })),
-          h('div', {}, h('span', { class: 'k', text: 'Total' }), h('b', { text: fmtMin(T.total) }))) : null,
-        R.stops.length && !T.road ? h('p', { class: 'muted small', text: `Estimated from straight-line distance × ${ROAD_FACTOR} at ${S.state.app.avgSpeedKmh} km/h.` }) : null,
-        S.state.priv && S.state.priv.mapsApiKey && routable().length ? btn('Road distances (Google)', 'small ghost', roadDistances) : null,
-        links.length ? h('div', { class: 'r-links' }, h('span', { class: 'label', text: links.length > 1 ? `Open in Google Maps (${links.length} parts, max ${GMAPS_WAYPOINTS} stops between start and end)` : 'Open in Google Maps' }),
-          links.map((lk, i) => h('a', { class: 'btn small primary', href: lk.url, target: '_blank', rel: 'noopener' }, ico('directions'), links.length > 1 ? `Part ${i + 1}` : 'Start navigation'))) : null),
+        summary,
+        h('details', { class: 'rp-settings', open: !R.stops.length ? true : null },
+          h('summary', {}, h('span', { text: 'Day, technician and start' })),
+          h('div', { class: 'field-row' }, h('div', { class: 'field' }, h('label', { for: 'rtDate', text: 'Day' }), date), h('div', { class: 'field' }, h('label', { for: 'rtWho', text: 'Technician' }), who)),
+          h('div', { class: 'field-row' }, h('div', { class: 'field' }, h('label', { for: 'rtStart', text: 'Start from' }), startSel), roomSel ? h('div', { class: 'field' }, h('label', { for: 'rtStartRoom', text: 'Start room' }), roomSel) : null),
+          R.start.type === 'gps' && !R.gps ? h('p', { class: 'muted small' }, 'Waiting for GPS… ', h('button', { type: 'button', class: 'link', text: 'Try again', onclick: () => locate() })) : null,
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: R.returnToStart, onchange: (e) => { R.returnToStart = e.target.checked; change(); } }), h('span', { text: 'Return to start at the end' })),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: R.priorityFirst, onchange: (e) => { R.priorityFirst = e.target.checked; change(); } }), h('span', { text: 'High priority and overdue first' }))),
+        h('div', { class: 'rp-listhead' },
+          h('h3', { text: 'Stops' }),
+          h('span', { class: 'grow' }),
+          R.stops.length > 1 ? h('button', { type: 'button', class: 'btn small tonal', onclick: optimise }, ico('route'), 'Optimise order') : null,
+          btn('+ Add stops', 'small tonal', addStopsSheet)),
+        R.loading ? h('p', { class: 'muted', text: 'Loading route…' }) : R.stops.length
+          ? h('ol', { class: 'r-stops', id: 'routeStops' },
+            h('li', { class: 'r-start', 'aria-label': 'Start' }, h('span', { class: 'r-n start', text: 'S' }), h('span', { class: 'r-start-t', text: st ? st.name : 'Start: ' + (R.start.type === 'gps' ? 'my location (waiting for GPS)' : 'not set'), dir: 'auto' })),
+            stopItems)
+          : h('div', { class: 'r-empty' }, A.illus(A.ILLUS_OK), h('b', { text: 'No stops yet' }), h('p', { class: 'muted small', text: 'Add the tickets to visit on this day, then optimise the order.' }), btn('+ Add stops', 'small primary', addStopsSheet)),
+        S.state.priv && S.state.priv.mapsApiKey && routable().length ? btn('Road distances (Google)', 'small ghost', roadDistances) : null),
       h('div', { class: 'rp-foot' },
-        R.stops.length ? h('button', { type: 'button', class: 'btn small ghost', onclick: printVisitReport }, ico('print'), 'Visit report') : null,
-        btn(R.dirty ? 'Save route' : 'Saved', 'small primary', () => save(false))));
+        gmaps,
+        R.stops.length ? h('button', { type: 'button', class: 'btn small ghost', onclick: (e) => shareMenu(e.currentTarget) , 'aria-haspopup': 'menu' }, ico('print'), 'Print / share') : null,
+        h('span', { class: 'grow' }),
+        R.stops.length ? h('button', { type: 'button', class: 'btn small ghost', title: 'Show the whole route', 'aria-label': 'Show the whole route on the map', onclick: fitRoute }, ico('area'), h('span', { class: 'fit-lbl', text: 'Fit route' })) : null));
     drawMap();
+  }
+
+  function shareMenu(anchor) {
+    const links = gmapsLinks();
+    const text = () => {
+      let n = 0;
+      const lines = R.stops.map((s) => { const l = A.locById(s.roomId), t = ticketById(s.ticketId); return `${pointOf(s.roomId) ? ++n : '–'}. ${l ? A.roomLabel(l) : 'Deleted room'}${t ? ' — ' + t.title : ''}`; });
+      return [`Route ${R.date}`, ...lines, ...links.map((lk, i) => (links.length > 1 ? `Part ${i + 1}: ` : 'Google Maps: ') + lk.url)].join('\n');
+    };
+    A.openMenu(anchor, [
+      { label: 'Print visit report', onclick: printVisitReport },
+      { label: 'Share the route…', onclick: () => A.shareUrl(links[0] ? links[0].url : A.appUrl(), 'Route ' + R.date, text()) },
+      { label: 'Copy stop list', onclick: () => A.copy(text(), 'Stop list copied') },
+    ]);
   }
 
   // Pointer drag on the handle: the stop follows the finger and drops where released.
@@ -379,7 +453,9 @@
     const list = $('#routeStops'); if (!list) return;
     e.preventDefault();
     dragFrom = i;
-    const item = list.children[i]; item.classList.add('dragging');
+    const stopsIn = () => [...list.querySelectorAll(':scope > .r-stop')];
+    const item = stopsIn()[i]; if (!item) return;
+    item.classList.add('dragging');
     const onMove = (ev) => {
       const over = document.elementFromPoint(ev.clientX, ev.clientY);
       const li = over && over.closest && over.closest('.r-stop');
@@ -390,8 +466,8 @@
     const onUp = () => {
       document.removeEventListener('pointermove', onMove); document.removeEventListener('pointerup', onUp); document.removeEventListener('pointercancel', onUp);
       item.classList.remove('dragging');
-      const to = [...list.children].indexOf(item);
-      if (to !== dragFrom && to >= 0) { const [s] = R.stops.splice(dragFrom, 1); R.stops.splice(to, 0, s); change(); }
+      const to = stopsIn().indexOf(item);
+      if (to !== dragFrom && to >= 0) { const [s] = R.stops.splice(dragFrom, 1); R.stops.splice(to, 0, s); R.hl = -1; change(); }
       dragFrom = -1;
     };
     document.addEventListener('pointermove', onMove); document.addEventListener('pointerup', onUp); document.addEventListener('pointercancel', onUp);

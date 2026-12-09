@@ -1,5 +1,5 @@
 // =====================================================================
-//  DMZ Locations — online settings
+//  DMZ Projects — online settings
 // =====================================================================
 //  While FIREBASE_CONFIG is null, the app runs in DEMO MODE:
 //  points are saved only on this one device/browser.

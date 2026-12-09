@@ -1,4 +1,4 @@
-/* DMZ Locations — people
+/* DMZ Projects — people
  * Login screen (username + password, Google as a second option), forced password change,
  * avatar menu, My profile with a signature pad, and the admin Dashboard
  * (users, permissions matrix, app settings). Passwords only ever go to Firebase Auth.
@@ -81,7 +81,7 @@
         if (gateMode === 'login') hideLogin(); gate();
       } catch (ex) { fail(ex); pw.input.select(); }
     } },
-    h('div', { class: 'login-brand' }, h('img', { src: 'icons/icon.svg', alt: '', width: '44', height: '44' }), h('div', {}, h('h1', { text: 'DMZ Locations' }), h('p', { class: 'muted', text: 'Sign in with the username your admin gave you.' }))),
+    h('div', { class: 'login-brand' }, h('img', { src: 'icons/icon.svg', alt: '', width: '44', height: '44' }), h('div', {}, h('h1', { text: 'DMZ Projects' }), h('p', { class: 'muted', text: 'Sign in with the username your admin gave you.' }))),
     S.mode === 'local' ? h('p', { class: 'demo-note', text: 'Demo mode: any password works. Try the username “admin”, or one you created in the Dashboard.' }) : null,
     field('Username', user), pwField('Password', pw),
     h('label', { class: 'check' }, remember, h('span', { text: 'Remember me on this device' })),

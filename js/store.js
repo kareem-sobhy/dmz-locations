@@ -4,7 +4,7 @@
  *  - "local": this browser only (demo mode: no Firebase config, or ?demo=1 on localhost)
  *
  * Data model (Firestore)
- *   settings/columns     { columns: [{ id, label }], labels: { builtInKey: header }, hidden: [builtInKey] }
+ *   settings/columns     { columns: [{ id, label, type?: text|yesno }], labels: { builtInKey: header }, hidden: [builtInKey] }
  *   settings/permissions { [role]: { [permission]: bool } }            (admin always has every permission)
  *   settings/app         { publicView, depot: {lat,lng,name}|null, avgSpeedKmh, minutesPerStop }
  *   settings/private     { mapsApiKey }                                (signed-in users only)
@@ -122,7 +122,12 @@
   function cleanColumns(list) {
     if (!Array.isArray(list)) return [];
     const seen = new Set();
-    return list.slice(0, 120).map((c) => ({ id: str(c && c.id, 40), label: str(c && c.label, 80) }))
+    // type: 'text' or 'yesno' (✔ / ❌ dropdown). Missing = not decided yet: the app detects ✔/❌ columns.
+    return list.slice(0, 120).map((c) => {
+      const out = { id: str(c && c.id, 40), label: str(c && c.label, 80) };
+      if (c && (c.type === 'yesno' || c.type === 'text')) out.type = c.type;
+      return out;
+    })
       .filter((c) => /^[A-Za-z0-9_-]{1,40}$/.test(c.id) && c.label && !seen.has(c.id) && seen.add(c.id));
   }
   function cleanLabels(o) {
@@ -266,7 +271,7 @@
     const remap = {};
     cleanColumns(data.columns).forEach((c) => {
       let mine = byLabel.get(c.label.toLowerCase());
-      if (!mine) { mine = { id: columns.some((x) => x.id === c.id) ? 'c' + uid() : c.id, label: c.label }; columns.push(mine); byLabel.set(c.label.toLowerCase(), mine); }
+      if (!mine) { mine = { id: columns.some((x) => x.id === c.id) ? 'c' + uid() : c.id, label: c.label, ...(c.type ? { type: c.type } : {}) }; columns.push(mine); byLabel.set(c.label.toLowerCase(), mine); }
       remap[c.id] = mine.id;
     });
     const rooms = (data.locations || []).filter((l) => l && l.id).map((l) => {

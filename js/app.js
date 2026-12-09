@@ -1,4 +1,4 @@
-/* DMZ Locations — UI core
+/* DMZ Projects — UI core
  * Views:
  *   Report       the main spreadsheet: one row per room, every cell editable in place
  *   Maintenance  tickets (js/tickets.js)
@@ -78,6 +78,10 @@
     lock: svg('<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
     drag: svg('<circle cx="9" cy="7" r="1.3" class="fill"/><circle cx="15" cy="7" r="1.3" class="fill"/><circle cx="9" cy="12" r="1.3" class="fill"/><circle cx="15" cy="12" r="1.3" class="fill"/><circle cx="9" cy="17" r="1.3" class="fill"/><circle cx="15" cy="17" r="1.3" class="fill"/>'),
     gps: svg('<circle cx="12" cy="12" r="3.2" class="fill"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22"/>'),
+    search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'),
+    filter: svg('<path d="M4 6h16M7 12h10M10 18h4"/>'),
+    flag: svg('<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>'),
+    clock: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
   };
   const ILLUS_TABLE = '<svg class="illus" viewBox="0 0 140 104" aria-hidden="true"><rect class="soft" x="8" y="10" width="104" height="80" rx="8"/><rect x="8" y="10" width="104" height="80" rx="8"/><path d="M8 30h104M8 50h104M8 70h104M40 10v80"/><circle class="soft" cx="104" cy="74" r="16"/><circle class="accent" cx="104" cy="74" r="16"/><path class="accent" d="m116 86 12 12" stroke-width="3"/></svg>';
   const ILLUS_OK = '<svg class="illus" viewBox="0 0 140 104" aria-hidden="true"><circle class="soft" cx="70" cy="52" r="40"/><circle cx="70" cy="52" r="40"/><path d="m52 53 12 12 24-26" stroke-width="4"/></svg>';
@@ -141,9 +145,97 @@
   const hasPoint = (l) => !!l && typeof l.lat === 'number' && typeof l.lng === 'number' && Number.isFinite(l.lat) && Number.isFinite(l.lng);
   const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ًͯ-ٟ]/g, '');
   const codeColumn = () => Store.state.columns.find((c) => /\bcode\b|كود/i.test(c.label));
+  // The room's code from the report's "Code" column ('' when it has none).
+  const roomCode = (l) => { const c = l && codeColumn(); return c ? String((l.values || {})[c.id] || '').trim() : ''; };
+  // "CODE · name" for pickers and labels; just the name when there is no code.
+  const roomLabel = (l) => (l ? (roomCode(l) ? `${roomCode(l)} · ${l.name}` : l.name) : 'Deleted room');
+  // A ticket is named by its room code and its problem: "HSH-FP01 · Router not working".
+  const ticketRoom = (t) => { const l = t && locById(t.roomId); return l ? roomCode(l) || l.name : 'Deleted room'; };
+  const ticketLabel = (t) => `${ticketRoom(t)} · ${t.title}`;
+
+  /* ✔ / ❌ columns. yesNo(v): '✔', '❌' or '' for a yes/no value (also ✓ ✅ ✗ ✖, "yes"/"no",
+     and a repeated mark such as ✔️✔️); null when the text is something else. */
+  const YES = '✔', NO = '❌';
+  function yesNo(v) {
+    const s = String(v == null ? '' : v).replace(/[️\s]/g, '').toLowerCase();
+    if (!s) return '';
+    if (/^(?:[✔✓✅☑]|yes|نعم)+$/.test(s)) return YES;
+    if (/^(?:[❌✗✖✘❎]|no|لا)+$/.test(s)) return NO;
+    return null;
+  }
+  const markCount = (v) => (String(v || '').match(/[✔✓✅☑❌✗✖✘❎]/g) || []).length;
+  // A column's type: what was chosen in the column editor, else detected from its values.
+  function colType(c) {
+    if (c.type === 'yesno' || c.type === 'text') return c.type;
+    let any = false;
+    for (const l of Store.state.locations) {
+      const r = yesNo((l.values || {})[c.id]);
+      if (r === null) return 'text';
+      if (r) any = true;
+    }
+    return any ? 'yesno' : 'text';
+  }
+  const yesNoBadge = (v) => {
+    const r = yesNo(v), n = markCount(v);
+    if (r === YES) return h('span', { class: 'yn yes' }, h('b', { text: '✔' }), n > 1 ? `Yes ×${n}` : 'Yes');
+    if (r === NO) return h('span', { class: 'yn no' }, h('b', { text: '✕' }), n > 1 ? `No ×${n}` : 'No');
+    if (r === '') return h('span', { class: 'yn none', text: '—' });
+    return h('span', { text: String(v), dir: 'auto' });
+  };
+  // The ✔ / ❌ dropdown for one report cell.
+  function yesNoMenu(loc, col, cell) {
+    if (!Store.canEdit()) return;
+    const cur = yesNo(col.get(loc));
+    const put = (v) => { if (v !== (col.get(loc) || '')) Store.updateLocation(loc.id, col.set(loc, v)).catch((e) => toast(writeError(e))); };
+    openMenu(cell, [
+      { title: col.label },
+      { label: '✔  Yes', checked: cur === YES, onclick: () => put(YES) },
+      { label: '❌  No', checked: cur === NO, onclick: () => put(NO) },
+      { label: '—  Empty', checked: cur === '', onclick: () => put('') },
+    ]);
+  }
+  // <select> with the same three choices, for the room form.
+  const yesNoSelect = (id, colId, v) => {
+    const r = yesNo(v);
+    const s = h('select', { id, 'data-col': colId },
+      h('option', { value: '', text: '— Empty' }), h('option', { value: YES, text: '✔ Yes' }), h('option', { value: NO, text: '❌ No' }),
+      r === null && v ? h('option', { value: v, text: v }) : null);
+    // Keep "✔️✔️" as it was unless the user changes it.
+    s.value = r === null ? v : r;
+    if (r && markCount(v) > 1) { s.prepend(h('option', { value: v, text: `${r} ×${markCount(v)} (as it is)` })); s.value = v; }
+    return s;
+  };
+
+  /* Reads a map point from a Google Maps link or plain "lat, lng".
+     Returns { lat, lng }, { short: true } for maps.app.goo.gl links, { bad: true } for out-of-range numbers, or null. */
+  function parseMapLink(text) {
+    let s = String(text || '').trim();
+    if (!s) return null;
+    try { s = decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { /* keep as typed */ }
+    if (/^(https?:\/\/)?(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)\b/i.test(s)) return { short: true };
+    const N = '(-?\\d{1,3}(?:\\.\\d+)?)';
+    const ok = (a, b) => {
+      const lat = parseFloat(a), lng = parseFloat(b);
+      return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 ? { lat, lng } : { bad: true };
+    };
+    const tries = [
+      new RegExp('!3d' + N + '!4d' + N), // the place itself, inside /place/ links
+      new RegExp('[?&](?:q|query|ll|sll|destination|center|daddr)=(?:loc:)?\\s*' + N + '\\s*,\\s*' + N),
+      new RegExp('/search/\\s*' + N + '\\s*,\\s*' + N),
+      new RegExp('/place/\\s*' + N + '\\s*,\\s*' + N),
+      new RegExp('@' + N + ',' + N), // the map view centre
+      new RegExp('^' + N + '\\s*[,\\s]\\s*' + N + '$'), // plain coordinates
+    ];
+    for (const re of tries) { const m = s.match(re); if (m) return ok(m[1], m[2]); }
+    return null;
+  }
+  const mapLinkError = (r) => (r && r.short
+    ? 'Short links (maps.app.goo.gl) can’t be read here. Open the link, then copy the full link from the address bar (or the coordinates) and paste it here.'
+    : r && r.bad ? 'Those numbers are not a valid map point. Latitude must be -90 to 90 and longitude -180 to 180.'
+      : 'No location found in that text. Paste a Google Maps link or coordinates like 30.0444, 31.2357.');
   const roomText = (l) => {
     const a = areaById(l.areaId);
-    return [l.name, l.address, l.notes, a && a.name, l.seq, l.maint && l.maint.issue, ...ext.openTickets(l.id).map((t) => `${t.number} ${t.title}`), ...Object.values(l.values || {})].join(' ');
+    return [l.name, l.address, l.notes, a && a.name, l.seq, l.maint && l.maint.issue, ...ext.openTickets(l.id).map((t) => `${t.number} ${ticketLabel(t)}`), ...Object.values(l.values || {})].join(' ');
   };
 
   /* ------------------------------------------------------------------ */
@@ -274,8 +366,9 @@
     if (!menu.hidden && menuAnchor === anchor) { closeMenu(); return false; }
     closeMenu();
     menu.className = 'menu' + (cls ? ' ' + cls : '');
-    menu.setAttribute('role', cls === 'pop' ? 'dialog' : 'menu');
-    menu.setAttribute('aria-label', cls === 'pop' ? 'Filter by area' : 'Menu');
+    const isPop = String(cls || '').split(' ').includes('pop');
+    menu.setAttribute('role', isPop ? 'dialog' : 'menu');
+    menu.setAttribute('aria-label', isPop ? (String(cls).includes('mf-pop') ? 'More filters' : 'Filter by area') : 'Menu');
     fill(menu, nodes);
     menu.hidden = false; menuAnchor = anchor;
     if (anchor.hasAttribute('aria-haspopup')) anchor.setAttribute('aria-expanded', 'true');
@@ -307,7 +400,7 @@
     if (restoreFocus === 'anchor' && a && a.isConnected) a.focus({ preventScroll: true });
   }
   menu.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.target.tagName === 'SELECT') return;
     const items = [...menu.querySelectorAll('button:not([disabled]), input')];
     const i = items.indexOf(document.activeElement);
     const n = items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
@@ -346,14 +439,18 @@
       { key: '_seq', sort: (l) => (l.seq == null ? '' : l.seq), get: (l) => (l.seq == null ? '' : String(l.seq)) },
       { key: '_name', edit: 'text', required: true, get: (l) => l.name, set: (l, v) => ({ name: v }) },
       { key: '_area', edit: 'area', get: (l) => (areaById(l.areaId) || {}).name || '' },
-      { key: '_maint', act: true, click: maintCellClick, sort: (l) => topPriority(l) * 100 - ext.openTickets(l.id).length, get: (l) => [...ext.openTickets(l.id).map((t) => `${t.number} ${t.title}`), l.maint ? l.maint.issue : ''].filter(Boolean).join('; ') },
+      { key: '_maint', act: true, click: maintCellClick, sort: (l) => topPriority(l) * 100 - ext.openTickets(l.id).length, get: (l) => [...ext.openTickets(l.id).map((t) => `${ticketLabel(t)} (${t.number})`), l.maint ? l.maint.issue : ''].filter(Boolean).join('; ') },
       { key: '_map', act: true, click: mapCellClick, sort: (l) => (hasPoint(l) ? 0 : 1), get: (l) => (hasPoint(l) ? `${fmt(l.lat)}, ${fmt(l.lng)}` : '') },
       { key: '_address', edit: 'text', get: (l) => l.address, set: (l, v) => ({ address: v }) },
-      ...Store.state.columns.map((c) => ({
-        key: c.id, label: c.label, custom: true, edit: 'text',
-        get: (l) => (l.values || {})[c.id] || '',
-        set: (l, v) => ({ values: { ...(l.values || {}), [c.id]: v } }),
-      })),
+      ...Store.state.columns.map((c) => {
+        const col = {
+          key: c.id, label: c.label, custom: true, edit: 'text',
+          get: (l) => (l.values || {})[c.id] || '',
+          set: (l, v) => ({ values: { ...(l.values || {}), [c.id]: v } }),
+        };
+        if (colType(c) === 'yesno') Object.assign(col, { edit: null, yesno: true, act: true, click: (l, td) => yesNoMenu(l, col, td), sort: (l) => ({ [YES]: 1, [NO]: 2 })[yesNo(col.get(l))] || '' });
+        return col;
+      }),
       { key: '_notes', edit: 'long', get: (l) => l.notes, set: (l, v) => ({ notes: v }) },
     ];
     all.forEach((c) => { if (!c.custom) { c.builtin = true; c.label = colLabel(c.key); } });
@@ -411,13 +508,18 @@
         if (n) {
           const p = ['high', 'medium', 'low'][topPriority(l)];
           td.append(h('span', { class: 'pill ' + p }, ico('ticket'), `${n} open · ${PRI[p].label}`));
-          td.title = [...open.map((t) => `${t.number} ${t.title}`), l.maint ? `Old item: ${l.maint.issue}` : ''].filter(Boolean).join('\n');
+          td.title = [...open.map((t) => `${ticketLabel(t)} (${t.number})`), l.maint ? `Old item: ${l.maint.issue}` : ''].filter(Boolean).join('\n');
         } else { td.append(h('span', { class: 'pill ok', text: '—' })); if (can('createTicket')) td.title = 'New ticket'; }
         td.setAttribute('aria-label', n ? `${plural(n, 'open ticket')}: ${td.title}` : 'No open tickets');
       } else if (c.key === '_map') {
         const p = hasPoint(l);
         td.append(p ? h('span', { class: 'pill low' }, ico('pin'), 'On map') : h('span', { class: 'pill nopoint', text: 'No point' }));
         td.title = p ? `${fmt(l.lat)}, ${fmt(l.lng)}` : 'No map point yet';
+      } else if (c.yesno) {
+        const v = c.get(l);
+        td.append(yesNoBadge(v)); cls.push('yn-cell');
+        if (edit) td.title = 'Click to choose ✔ / ❌';
+        td.setAttribute('aria-label', `${c.label}: ${({ [YES]: 'Yes', [NO]: 'No' })[yesNo(v)] || (v || 'empty')}`);
       } else {
         const v = c.get(l) || '';
         td.textContent = v; td.dir = 'auto';
@@ -470,7 +572,7 @@
     renderReportChrome(rows.length);
     if (!ready) { grid.hidden = true; return; }
 
-    const colSig = JSON.stringify([cols.map((c) => [c.key, c.label]), edit, can('editColumns'), ui.sort]);
+    const colSig = JSON.stringify([cols.map((c) => [c.key, c.label, !!c.yesno]), edit, can('editColumns'), ui.sort]);
     if (colSig !== lastColSig) { lastColSig = colSig; buildHead(cols, edit); rowCache.clear(); }
     applyWidths();
     if (rowCache.size > locations.length) { const ids = new Set(locations.map((l) => l.id)); for (const k of rowCache.keys()) if (!ids.has(k)) rowCache.delete(k); }
@@ -777,7 +879,7 @@
       { label: 'Sort Z → A  /  9 → 1', onclick: () => setSort('desc') },
       ui.sort ? { label: 'Back to report order (#)', onclick: () => setSort(null) } : null,
       edit ? '-' : null,
-      edit ? { label: 'Rename column…', onclick: () => columnForm({ key, label: col.label, custom: !!col.custom }) } : null,
+      edit ? { label: col.custom ? 'Edit column (name, type)…' : 'Rename column…', onclick: () => columnForm({ key, label: col.label, custom: !!col.custom }) } : null,
       edit && Store.HIDEABLE.includes(key) ? { label: 'Hide column', onclick: () => setHidden(key, true) } : null,
       edit ? { label: 'Insert column after', onclick: () => columnForm(null, { after: col.custom ? key : key === '_notes' ? null : '__start' }) } : null,
       edit && col.custom ? { label: 'Move left', disabled: idx <= 0, onclick: () => move(-1) } : null,
@@ -851,23 +953,37 @@
   // column: null (new) or { key, label, custom }
   function columnForm(column, { after } = {}) {
     const isNew = !column;
+    const stored = column && column.custom ? Store.state.columns.find((c) => c.id === column.key) : null;
     const label = h('input', { type: 'text', id: 'colLabel', value: column ? column.label : '', maxlength: '80', placeholder: 'e.g. Router model, Last visit, Status', dir: 'auto' });
+    const type = isNew || stored ? h('select', { id: 'colType' },
+      h('option', { value: 'text', text: 'Text' }), h('option', { value: 'yesno', text: '✔ / ❌ dropdown' })) : null;
+    if (type) type.value = stored ? colType(stored) : 'text';
     const err = errorBox();
     const save = async () => {
       const n = label.value.trim();
       if (!n) return showError(err, 'Give the column a name.');
-      if (!isNew) { closeSheet(); if (n !== column.label) renameColumn(column.key, n); return; }
+      if (!isNew) {
+        if (stored && type.value !== colType(stored) || stored && !stored.type) {
+          if (Store.state.columns.some((c) => c.id !== stored.id && c.label.toLowerCase() === n.toLowerCase())) return showError(err, 'A column with this name already exists.');
+          try { await Store.setColumnSettings({ columns: Store.state.columns.map((c) => (c.id === stored.id ? { ...c, label: n, type: type.value } : { ...c })) }); closeSheet(); toast('Column saved'); }
+          catch (e) { showError(err, writeError(e)); }
+          return;
+        }
+        closeSheet(); if (n !== column.label) renameColumn(column.key, n); return;
+      }
       const cols = Store.state.columns.map((c) => ({ ...c }));
       if (cols.some((c) => c.label.toLowerCase() === n.toLowerCase())) return showError(err, 'A column with this name already exists.');
-      const c = { id: Store.newColumnId(), label: n };
+      const c = { id: Store.newColumnId(), label: n, type: type.value };
       if (after === '__start') cols.unshift(c);
       else { const i = after ? cols.findIndex((x) => x.id === after) : -1; if (i >= 0) cols.splice(i + 1, 0, c); else cols.push(c); }
       try { await Store.setColumnSettings({ columns: cols }); closeSheet(); toast(`Column "${n}" added`); }
       catch (e) { showError(err, writeError(e)); }
     };
     openSheet({
-      title: isNew ? 'New column' : 'Rename column',
+      title: isNew ? 'New column' : stored ? 'Edit column' : 'Rename column',
       body: [field('Column name', label),
+        type ? field('Type', type) : null,
+        type ? h('p', { class: 'hint', text: '✔ / ❌ dropdown: each cell shows a green ✔ or red ❌ and you pick the value from a short list.' }) : null,
         isNew ? h('p', { text: 'The column is added to every room. Select a cell in it and type to fill it in.' })
           : (column.custom ? null : h('p', { text: `This is a built-in column. Only its header changes; the data stays the same. The original name is "${DEF_LABEL[column.key]}".` })),
         err],
@@ -879,7 +995,7 @@
     const filled = Store.state.locations.filter((l) => (l.values || {})[column.id]).length;
     const ok = await confirmSheet({
       title: `Delete column "${column.label}"?`,
-      message: filled ? `${plural(filled, 'room')} ${filled === 1 ? 'has' : 'have'} a value in this column. The column and its values disappear from the report. Download a backup first if you might need them.` : 'This column is empty. It will be removed from the report.',
+      message: filled ? `${plural(filled, 'room')} ${filled === 1 ? 'has' : 'have'} a value in this column. The column and its values disappear from the report.` : 'This column is empty. It will be removed from the report.',
       confirmLabel: 'Delete column',
     });
     if (!ok) return;
@@ -889,7 +1005,7 @@
   function columnManager() {
     const st = Store.state, hidden = new Set(st.hiddenCols || []);
     const items = ['_seq', '_name', '_area', '_maint', '_map', '_address'].map((k) => ({ builtin: true, key: k, label: colLabel(k), visible: !hidden.has(k) }));
-    st.columns.forEach((c) => items.push({ key: c.id, label: c.label }));
+    st.columns.forEach((c) => items.push({ key: c.id, label: c.label, type: c.type }));
     items.push({ builtin: true, key: '_notes', label: colLabel('_notes'), visible: !hidden.has('_notes') });
     const list = h('div', { class: 'cm-list', role: 'list', 'aria-label': 'Columns' });
     const err = errorBox();
@@ -919,7 +1035,7 @@
       const customs = live.filter((it) => !it.builtin);
       const names = customs.map((c) => c.label.trim().toLowerCase());
       if (new Set(names).size !== names.length) return showError(err, 'Two of your columns have the same name.');
-      const settings = { columns: customs.map((c) => ({ id: c.key, label: c.label.trim() })), labels: {}, hidden: live.filter((it) => it.builtin && !it.visible && Store.HIDEABLE.includes(it.key)).map((it) => it.key) };
+      const settings = { columns: customs.map((c) => ({ id: c.key, label: c.label.trim(), ...(c.type ? { type: c.type } : {}) })), labels: {}, hidden: live.filter((it) => it.builtin && !it.visible && Store.HIDEABLE.includes(it.key)).map((it) => it.key) };
       live.filter((it) => it.builtin).forEach((it) => { const v = it.label.trim(); if (v !== DEF_LABEL[it.key]) settings.labels[it.key] = v; });
       const filled = items.filter((it) => it.removed && !it.isNew && st.locations.some((l) => (l.values || {})[it.key]));
       if (filled.length) {
@@ -997,10 +1113,61 @@
       edit && p ? { label: 'Remove map point', danger: true, onclick: () => Store.updateLocation(loc.id, { lat: null, lng: null }).then(() => toast('Map point removed')).catch((e) => toast(writeError(e))) } : null,
     ]);
   }
-  async function pickPointFor(loc) {
-    const ll = await startPick({ title: `Set the map point for "${loc.name}"`, initial: hasPoint(loc) ? [loc.lat, loc.lng] : null });
-    if (!ll) return;
-    try { await Store.updateLocation(loc.id, { lat: ll.lat, lng: ll.lng }); toast('Map point saved'); } catch (e) { toast(writeError(e)); }
+  // Set map point: paste a Google Maps link (checked on a small map) or pick the spot on the big map.
+  function pickPointFor(loc) {
+    const had = hasPoint(loc);
+    const input = h('input', { type: 'text', id: 'mapLink', dir: 'ltr', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://www.google.com/maps/… or 30.0444, 31.2357' });
+    const status = h('div', { class: 'link-status', 'aria-live': 'polite' });
+    const box = h('div', { class: 'mini-map', 'aria-label': 'Preview of the map point' });
+    let point = had ? { lat: loc.lat, lng: loc.lng } : null, mini = null, marker = null;
+    const show = () => {
+      if (!mini || !point) return;
+      if (marker) marker.setLatLng([point.lat, point.lng]);
+      else marker = L.marker([point.lat, point.lng], { icon: pinIcon((areaById(loc.areaId) || {}).color || '#1a73e8', true, false) }).addTo(mini);
+      mini.setView([point.lat, point.lng], 17);
+    };
+    const read = () => {
+      const r = parseMapLink(input.value);
+      status.className = 'link-status';
+      if (!input.value.trim()) { status.textContent = ''; point = had ? { lat: loc.lat, lng: loc.lng } : null; show(); return; }
+      if (r && Number.isFinite(r.lat)) {
+        point = r; status.classList.add('ok');
+        status.textContent = `Found ${fmt(r.lat)}, ${fmt(r.lng)}. Check the pin, then tap Save.`;
+        show();
+      } else { point = null; status.classList.add('bad'); status.textContent = mapLinkError(r); }
+    };
+    input.addEventListener('input', read);
+    input.addEventListener('paste', () => setTimeout(read, 0));
+    const err = errorBox();
+    openSheet({
+      title: `${had ? 'Move' : 'Set'} map point · ${loc.name}`,
+      body: [
+        h('div', { class: 'field' }, h('label', { for: 'mapLink', text: 'Paste a Google Maps link' }), input,
+          h('span', { class: 'hint', text: 'In Google Maps, open the place, tap Share ▸ Copy link (or copy the address bar) and paste it here.' })),
+        status, box,
+        h('div', { class: 'coord-row' }, btn('Pick on the map instead', 'small tonal', async () => {
+          closeSheet();
+          const ll = await startPick({ title: `Set the map point for "${loc.name}"`, initial: point ? [point.lat, point.lng] : null });
+          if (!ll) return;
+          try { await Store.updateLocation(loc.id, { lat: ll.lat, lng: ll.lng }); toast('Map point saved'); } catch (e) { toast(writeError(e)); }
+        })),
+        err,
+      ],
+      actions: [btn('Cancel', 'ghost', closeSheet), btn('Save', 'primary', null, 'submit')],
+      onSubmit: async () => {
+        if (input.value.trim() && !(point && Number.isFinite(point.lat))) return showError(err, mapLinkError(parseMapLink(input.value)));
+        if (!point) return showError(err, 'Paste a Google Maps link first, or pick the spot on the map.');
+        if (had && point.lat === loc.lat && point.lng === loc.lng) { closeSheet(); return; }
+        try { await Store.updateLocation(loc.id, { lat: point.lat, lng: point.lng }); closeSheet(); toast('Map point saved'); } catch (e) { showError(err, writeError(e)); }
+      },
+    });
+    setTimeout(() => {
+      if (!box.isConnected || !window.L) return;
+      mini = L.map(box, { zoomControl: true, attributionControl: false }).setView(point ? [point.lat, point.lng] : [30.0444, 31.2357], point ? 17 : 10);
+      BASES.default.layer().addTo(mini);
+      show();
+      input.focus();
+    }, 60);
   }
   async function deleteRoom(loc) {
     const ok = await confirmSheet({ title: `Delete "${loc.name}"?`, message: 'This removes the room and its row for everyone. This cannot be undone.', confirmLabel: 'Delete row' });
@@ -1012,7 +1179,7 @@
     if (!ids.length) return;
     const ok = await confirmSheet({
       title: `Delete ${plural(ids.length, 'row')}?`,
-      message: 'These rooms are removed for everyone, (their tickets stay in the Tickets tab). This cannot be undone. Download a backup first if you might need them.',
+      message: 'These rooms are removed for everyone, (their tickets stay in the Tickets tab). This cannot be undone.',
       confirmLabel: `Delete ${plural(ids.length, 'row')}`,
     });
     if (!ok) return;
@@ -1042,11 +1209,10 @@
       (cols || areasOk) && phone ? '-' : null,
       exp ? { label: `Export to Excel (${plural(ui.rowIds.length, 'row')})`, onclick: exportCsv } : null,
       { label: 'Print report', onclick: () => { setView('report'); setTimeout(() => window.print(), 100); } },
-      exp || edit ? '-' : null,
-      exp ? { label: 'Download backup (.json)', onclick: exportBackup } : null,
+      edit ? '-' : null,
       edit ? { label: 'Import backup…', onclick: () => $('#importFile').click() } : null,
       '-',
-      { label: 'Share app link', onclick: () => shareUrl(appUrl(), 'DMZ Locations') },
+      { label: 'Share app link', onclick: () => shareUrl(appUrl(), 'DMZ Projects') },
     ]);
   });
 
@@ -1102,10 +1268,6 @@
     download(`DMZ report ${today()}.csv`, new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     toast(`Exported ${plural(rows.length, 'row')}. Open the file with Excel.`);
   }
-  function exportBackup() {
-    download(`dmz-locations-${today()}.json`, new Blob([JSON.stringify(Store.exportData(), null, 2)], { type: 'application/json' }));
-    toast('Backup downloaded');
-  }
   $('#importFile').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
@@ -1115,7 +1277,7 @@
       const ok = await confirmSheet({ title: 'Import backup?', message: `Adds ${plural(data.areas.length, 'area')} and ${plural(data.locations.length, 'room')}. Rooms with the same ID are replaced; nothing else is removed.`, confirmLabel: 'Import', danger: false });
       if (!ok) return;
       await Store.importData(data); toast('Import complete');
-    } catch (er) { toast(er.message === 'bad' ? 'That file is not a DMZ Locations backup.' : writeError(er)); }
+    } catch (er) { toast(er.message === 'bad' ? 'That file is not a DMZ Projects backup.' : writeError(er)); }
   });
 
   /* ================================================================== */
@@ -1629,7 +1791,7 @@
         const count = Store.state.locations.filter((l) => l.areaId === area.id).length;
         const ok = await confirmSheet({
           title: `Delete "${area.name}"?`,
-          message: count ? `This also deletes its ${plural(count, 'room')} from the report. This cannot be undone. Download a backup first if you might need them.` : 'This area has no rooms. This cannot be undone.',
+          message: count ? `This also deletes its ${plural(count, 'room')} from the report. This cannot be undone.` : 'This area has no rooms. This cannot be undone.',
           confirmLabel: 'Delete area',
         });
         if (!ok) return;
@@ -1657,7 +1819,9 @@
       h('option', { value: '__new', text: '+ New area…' }));
     const notes = h('textarea', { id: 'locNotes', maxlength: '2000', placeholder: 'Floor, access, contact…', dir: 'auto' });
     notes.value = loc.notes || '';
-    const colInputs = cols.map((c, i) => h('input', { type: 'text', id: 'locCol' + i, 'data-col': c.id, maxlength: '2000', dir: 'auto', value: (loc.values || {})[c.id] || '' }));
+    const colInputs = cols.map((c, i) => (colType(c) === 'yesno'
+      ? yesNoSelect('locCol' + i, c.id, (loc.values || {})[c.id] || '')
+      : h('input', { type: 'text', id: 'locCol' + i, 'data-col': c.id, maxlength: '2000', dir: 'auto', value: (loc.values || {})[c.id] || '' })));
     const err = errorBox();
     const readValues = () => { const v = { ...(loc.values || {}) }; colInputs.forEach((inp) => { v[inp.dataset.col] = inp.value.trim(); }); return v; };
     const draft = () => ({
@@ -1674,6 +1838,18 @@
       if (mm) { e.preventDefault(); lat.value = mm[1]; lng.value = mm[2]; }
     };
     lat.addEventListener('paste', splitPaste); lng.addEventListener('paste', splitPaste);
+
+    // Google Maps link: fills latitude and longitude as soon as a readable link is pasted.
+    const link = h('input', { type: 'text', id: 'locLink', dir: 'ltr', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste a Google Maps link' });
+    const linkStatus = h('div', { class: 'link-status', 'aria-live': 'polite' });
+    const readLink = () => {
+      const r = parseMapLink(link.value);
+      linkStatus.className = 'link-status';
+      if (!link.value.trim()) { linkStatus.textContent = ''; return; }
+      if (r && Number.isFinite(r.lat)) { lat.value = fmt(r.lat); lng.value = fmt(r.lng); linkStatus.classList.add('ok'); linkStatus.textContent = `Map point set to ${fmt(r.lat)}, ${fmt(r.lng)}.`; }
+      else { linkStatus.classList.add('bad'); linkStatus.textContent = mapLinkError(r); }
+    };
+    link.addEventListener('input', readLink);
 
     area.addEventListener('change', () => {
       if (area.value !== '__new') return;
@@ -1721,6 +1897,7 @@
         section(2, 'Location'),
         h('div', { class: 'loc-box' },
           field(colLabel('_address'), address),
+          h('div', { class: 'field' }, h('label', { for: 'locLink', text: 'Google Maps link' }), link, linkStatus),
           h('div', { class: 'two' }, field('Latitude', lat), field('Longitude', lng)),
           h('div', { class: 'field', style: 'margin-bottom:8px' }, h('span', { class: 'hint', text: 'Map point is optional. Leave both empty if you do not have it yet.' })),
           coordBtns),
@@ -1814,7 +1991,7 @@
         await Store.importData(data);
         toast(`Imported ${plural(data.areas.length, 'area')} and ${plural(data.locations.length, 'room')}`);
       })
-      .catch((e) => toast(e.message === 'bad' ? 'That file is not a DMZ Locations backup.' : 'Import failed: ' + e.message));
+      .catch((e) => toast(e.message === 'bad' ? 'That file is not a DMZ Projects backup.' : 'Import failed: ' + e.message));
     return true;
   }
 
@@ -1823,8 +2000,8 @@
     h, fill, ico, illus, ICON, svg, btn, field, errorBox, showError, section, openSheet, closeSheet, confirmSheet,
     openMenu, openPopover, closeMenu, toast, copy, writeError, download, prefs, ui, ext, can,
     areaById, locById, hasPoint, hasOpen, topPriority, safeColor, plural, today, ageText, fmt, norm, PRI, colLabel,
-    setAreas, areaOk, toggleAreaChip, setView, showInReport, showOnMap, selectLocation, getPosition, showMe, startPick,
-    roomHead, codeColumn, isPhone, isDesktop, debounce, clamp, initMap, refreshMap, renderGrid, paintAvatar,
+    setAreas, areaOk, toggleAreaChip, areaFilterPopover, areaFilterText, setView, showInReport, showOnMap, selectLocation, getPosition, showMe, startPick,
+    roomHead, codeColumn, roomCode, roomLabel, ticketRoom, ticketLabel, parseMapLink, yesNo, colType, isPhone, isDesktop, debounce, clamp, initMap, refreshMap, renderGrid, paintAvatar,
     ILLUS_OK, ILLUS_TABLE, shareUrl, appUrl, VIEWS,
     get map() { return map; },
   };

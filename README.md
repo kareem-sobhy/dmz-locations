@@ -1,4 +1,4 @@
-# DMZ Locations
+# DMZ Projects
 
 The DMZ project report as a shared app for the whole team:
 
@@ -46,11 +46,13 @@ An assigned technician can move their ticket to **In progress**, **Waiting parts
 | Edit a cell *(Edit report)* | Click a cell, then click again (or double-click, **Enter**/**F2**, or start typing). **Enter** saves and moves down, **Tab** moves right, **Esc** cancels |
 | Keyboard | Arrow keys, **Home**/**End**, **Ctrl+Home**/**Ctrl+End**, **Page Up**/**Page Down** |
 | Sort | Click a column header ▸ **Sort A → Z** / **Z → A** |
-| Columns *(Edit columns)* | Double-click a header to rename. Header menu: hide, show hidden, insert, move, delete, manage |
+| Columns *(Edit columns)* | Double-click a header to rename. Header menu: edit (name and **type**), hide, show hidden, insert, move, delete, manage |
+| ✔ / ❌ columns | A column of type **✔ / ❌ dropdown** shows a green ✔ or red ❌ badge. Click it (or press **Enter**) and pick **Yes**, **No** or **Empty**. Columns that only hold ✔ / ❌ are detected automatically |
+| Map point from Google Maps | Click the **Map point** cell ▸ **Set map point…** and paste a Google Maps link (or 30.0444, 31.2357). The pin is shown on a small map before you save. Short maps.app.goo.gl links cant be read: open them and copy the full link |
 | Rooms *(Edit report)* | **+ Room**; row **⋮** menu: insert below, duplicate, delete; tick rows ▸ **Delete selected** |
 | Tickets for a room | Row **⋮** ▸ **New ticket…** / **Open tickets (n)…**, or click the **Maintenance** cell (shows `2 open · High`) |
 | Filters | Search, the areas filter, **Open tickets**, **No map point** |
-| Excel / Print / Backup | **More** menu |
+| Excel / Print / Import backup | **More** menu |
 
 Rooms with open tickets show a red line on their row and a red badge on their map pin.
 
@@ -59,7 +61,9 @@ Rooms with open tickets show a red line on their row and a red badge on their ma
 | Feature | How |
 |---|---|
 | New ticket *(Create ticket)* | **+ New ticket**, a room's **⋮** menu, or **New ticket** on the map card. Room, title, description, category (Router, Power, Pipe, Meter, Civil, Other), priority, due date, planned visit, assignees and a requirements list (parts / tools with quantities) |
-| Find tickets | **Open / Done / Closed / All**, search, *Assigned to me*, *Overdue*, category, priority, assignee, area chips. **Group** by area, status, assignee, category or room; **Sort** by priority, due date, newest, last update or room |
+| Sections | **Open** (open, assigned, in progress, waiting parts), **Done** (waiting to be closed), **Closed**, **Cancelled**, each with a count |
+| Find tickets | Search (room code, room or problem), **Areas**, *Assigned to me*, **Priority**. **More filters**: category, assignee, only overdue, group by and sort by |
+| Ticket names | Each ticket leads with the room **Code** and the problem, e.g. HSH-FP01 · Router not working; the ticket number (DMZ-0001) is shown small |
 | Overdue | Past the due date and still open: red **Overdue** badge |
 | Ticket details | Tap a ticket: fields, requirements checklist, status buttons for what your role may do, and the **timeline** (status history + comments, Cairo time, 24 h) |
 | Comment | Write what you found or did, the **visit time**, an optional status change, tick finished requirements, and optionally **I was here (GPS)**. You can edit your comment for 15 minutes ("edited" is shown). Admins can hide a comment; a note stays in the timeline |
@@ -84,10 +88,10 @@ Rooms with open tickets show a red line on their row and a red badge on their ma
 2. **+ Add stops**: the person's open tickets, with a shortcut for the ones planned for that day. Rooms without a map point are flagged **can't route**.
 3. **Start** from your GPS, the **depot** (set by an admin), or a room. Optionally **return to start**, and **High priority and overdue first**.
 4. **Optimise order** (nearest neighbour, then 2-opt, on straight-line distance × 1.3; up to 50 stops). Or drag the ⋮⋮ handle (keyboard: focus it and use ↑/↓).
-5. The list shows each leg's distance, and totals for distance, driving time (average speed) and time at stops (minutes per stop) — both set in **Dashboard ▸ Settings**.
-6. **Start navigation** opens Google Maps. Long routes are split into parts of at most 9 stops between start and end (Google's limit); with a GPS start, Google uses the phone's live location.
-7. **Save route**. Technicians see it as **Today's route** on the Tickets tab. Tapping **Visited** on a stop saves it and opens that ticket's comment box with the visit time filled in.
-8. **Visit report** prints the day's stops, what was done, and the technician's signature.
+5. The summary card shows stops, distance, total time and start → finish. Each stop shows its number, room code, area colour, and the distance and time from the previous stop. Click a stop to highlight its pin (and a pin to highlight its stop). Average speed and minutes per stop are set in **Dashboard ▸ Settings**.
+6. **Google Maps** opens the whole route. Long routes are split into parts of at most 9 stops between start and end (Google's limit); with a GPS start, Google uses the phone's live location.
+7. **Save** (top of the panel). Technicians see it as **Today's route** on the Tickets tab. Tapping **Visited** on a stop saves it and opens that ticket's comment box with the visit time filled in.
+8. **Print / share**: the visit report prints the day's stops, what was done, and the technician's signature.
 
 **Optional: real road distances.** An admin can paste a **Google Maps API key** in **Dashboard ▸ Settings**. Then **Road distances (Google)** asks the Directions API for real driving legs. This needs a Google Cloud project with **billing turned on** (Google gives a monthly free allowance, but a card is required). Restrict the key to your site address (`https://kareem-sobhy.github.io/*`) and to the *Maps JavaScript API* and *Directions API*. Without a key everything still works with estimates.
 

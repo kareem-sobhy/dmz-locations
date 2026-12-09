@@ -1,4 +1,4 @@
-/* DMZ Locations — tickets
+/* DMZ Projects — tickets
  * The Maintenance tab: ticket list (filters, grouping, overdue), ticket form, ticket detail
  * (requirements, status buttons, comments timeline), print with signatures, CSV export,
  * and the one-time move of old maint/maintLog items into tickets.
@@ -46,13 +46,26 @@
   /* ------------------------------------------------------------------ */
   /*  Tickets view                                                       */
   /* ------------------------------------------------------------------ */
-  const F = Object.assign({ show: 'active', mine: false, cat: '', pri: '', who: '', overdue: false, q: '', group: 'area', sort: 'priority' }, prefs.get('tk', {}) || {});
-  const saveF = () => prefs.set('tk', { show: F.show, mine: F.mine, cat: F.cat, pri: F.pri, who: F.who, overdue: F.overdue, group: F.group, sort: F.sort });
+  // Sub-sections of the Tickets tab, each a set of statuses.
+  const SECTIONS = [
+    { key: 'open', label: 'Open', test: isActive },
+    { key: 'done', label: 'Done', test: (t) => t.status === 'done' },
+    { key: 'closed', label: 'Closed', test: (t) => t.status === 'closed' },
+    { key: 'cancelled', label: 'Cancelled', test: (t) => t.status === 'cancelled' },
+  ];
+  const secOf = (k) => SECTIONS.find((s) => s.key === k) || SECTIONS[0];
+  const savedF = prefs.get('tk', {}) || {};
+  // Older saved prefs used "show": active / done / closed / all.
+  if (!savedF.sec && savedF.show) savedF.sec = { active: 'open', done: 'done', closed: 'closed' }[savedF.show] || 'open';
+  const F = Object.assign({ sec: 'open', mine: false, cat: '', pri: '', who: '', overdue: false, q: '', group: 'area', sort: 'priority' }, savedF);
+  delete F.show;
+  F.sec = secOf(F.sec).key;
+  const saveF = () => prefs.set('tk', { sec: F.sec, mine: F.mine, cat: F.cat, pri: F.pri, who: F.who, overdue: F.overdue, group: F.group, sort: F.sort });
+  // Filters tucked into "More filters"; the button shows how many differ from the defaults.
+  const moreCount = () => [F.cat, F.who, F.overdue, F.group !== 'area', F.sort !== 'priority'].filter(Boolean).length;
 
-  function matches(t) {
-    if (F.show === 'active' && !isActive(t)) return false;
-    if (F.show === 'done' && t.status !== 'done') return false;
-    if (F.show === 'closed' && !CLOSED.includes(t.status)) return false;
+  // Everything except the sub-section: used for the list and for the counts on each sub-section tab.
+  function matchesFilters(t) {
     if (F.mine && !t.assignees.includes(S.me())) return false;
     if (F.cat && t.category !== F.cat) return false;
     if (F.pri && t.priority !== F.pri) return false;
@@ -61,17 +74,18 @@
     const r = roomOf(t);
     if (!A.areaOk({ areaId: (r && r.areaId) || t.areaId })) return false;
     if (F.q) {
-      const hay = A.norm([t.number, t.title, t.description, r && r.name, r && r.address, CAT[t.category], t.assignees.map(userName).join(' ')].join(' '));
+      const hay = A.norm([t.number, t.title, t.description, r && A.roomCode(r), r && r.name, r && r.address, CAT[t.category], t.assignees.map(userName).join(' ')].join(' '));
       if (!A.norm(F.q).split(/\s+/).every((w) => hay.includes(w))) return false;
     }
     return true;
   }
+  const matches = (t) => secOf(F.sec).test(t) && matchesFilters(t);
   const SORTS = {
     priority: (a, b) => priRank(a.priority) - priRank(b.priority) || (isOverdue(b) - isOverdue(a)) || String(a.dueDate || '9').localeCompare(String(b.dueDate || '9')) || (b.createdAt || 0) - (a.createdAt || 0),
     due: (a, b) => String(a.dueDate || '9').localeCompare(String(b.dueDate || '9')) || priRank(a.priority) - priRank(b.priority),
     newest: (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
     updated: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
-    room: (a, b) => String((roomOf(a) || {}).name || '').localeCompare(String((roomOf(b) || {}).name || ''), undefined, { numeric: true }),
+    room: (a, b) => A.ticketRoom(a).localeCompare(A.ticketRoom(b), undefined, { numeric: true }),
   };
   const GROUPS = {
     none: () => '',
@@ -79,7 +93,7 @@
     status: (t) => STATUS[t.status],
     assignee: (t) => (t.assignees.length ? t.assignees.map(userName).join(', ') : 'Unassigned'),
     category: (t) => CAT[t.category],
-    room: (t) => (roomOf(t) || { name: 'Deleted room' }).name,
+    room: (t) => A.roomLabel(roomOf(t)),
   };
   const legacyItems = () => S.state.locations.filter((l) => l.maint || (l.maintLog && l.maintLog.length));
   const visible = () => tickets().filter(matches).sort(SORTS[F.sort] || SORTS.priority);
@@ -96,7 +110,7 @@
     badge.hidden = !n; badge.textContent = String(n);
     if (ui.view !== 'maintenance') { viewSig = ''; return; }
     const list = visible();
-    const sig = JSON.stringify([F, [...(ui.areas || [])], S.role(), S.state.ticketsReady, list.map((t) => t.id + t.updatedAt + t.status), S.state.areas.length, S.state.users.length, legacyItems().length, A.today(), S.state.locked]);
+    const sig = JSON.stringify([F, [...(ui.areas || [])], S.role(), S.state.ticketsReady, list.map((t) => t.id + t.updatedAt + t.status), tickets().map((t) => t.status + t.roomId).join(), S.state.columns.length, S.state.areas.length, S.state.users.length, legacyItems().length, A.today(), S.state.locked]);
     if (sig === viewSig) return;
     viewSig = sig;
     renderHead(list);
@@ -135,51 +149,67 @@
     const box = $('#ticketFilters');
     if (S.role() === 'public') { fill(box); return; }
     const set = (k) => (v) => { F[k] = v; saveF(); ext.renderMaint(); };
-    const showOpts = [['active', 'Open'], ['done', 'Done (to close)'], ['closed', 'Closed'], ['all', 'All']];
-    const search = h('input', { type: 'search', id: 'tkSearch', placeholder: 'Search tickets', value: F.q, 'aria-label': 'Search tickets', dir: 'auto' });
+    const search = h('input', { type: 'search', id: 'tkSearch', placeholder: 'Search code, room or problem', value: F.q, 'aria-label': 'Search tickets', dir: 'auto' });
     search.addEventListener('input', A.debounce(() => { F.q = search.value.trim(); ext.renderMaint(); }, 200));
-    const people = S.can('viewAllTickets') ? [['', 'Anyone'], ['-', 'Unassigned'], ...assignable().map((u) => [u.uid, u.name || u.username])] : null;
     const keep = document.activeElement && document.activeElement.id;
+    const base = tickets().filter(matchesFilters);
+    const n = moreCount();
     fill(box,
-      h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, showOpts.map(([v, l]) =>
-        h('button', { type: 'button', class: 'seg-b' + (F.show === v ? ' on' : ''), 'aria-pressed': String(F.show === v), text: l, onclick: () => set('show')(v) }))),
-      search,
-      S.can('viewAllTickets') ? h('button', { type: 'button', class: 'chip-toggle', 'aria-pressed': String(F.mine), text: 'Assigned to me', onclick: () => set('mine')(!F.mine) }) : null,
-      h('button', { type: 'button', class: 'chip-toggle' + (F.overdue ? ' danger-on' : ''), 'aria-pressed': String(F.overdue), text: 'Overdue', onclick: () => set('overdue')(!F.overdue) }),
-      select('tkCat', 'Category', F.cat, [['', 'All categories'], ...S.CATEGORIES], set('cat')),
-      select('tkPri', 'Priority', F.pri, [['', 'All priorities'], ...Object.entries(A.PRI).map(([k, p]) => [k, p.label])], set('pri')),
-      people ? select('tkWho', 'Assignee', F.who, people, set('who')) : null,
-      select('tkGroup', 'Group by', F.group, [['area', 'Group: area'], ['status', 'Group: status'], ['assignee', 'Group: assignee'], ['category', 'Group: category'], ['room', 'Group: room'], ['none', 'No groups']], set('group')),
-      select('tkSort', 'Sort by', F.sort, [['priority', 'Sort: priority'], ['due', 'Sort: due date'], ['newest', 'Sort: newest'], ['updated', 'Sort: last update'], ['room', 'Sort: room']], set('sort')));
+      h('div', { class: 'tk-secs', role: 'tablist', 'aria-label': 'Ticket status' }, SECTIONS.map((s) => {
+        const on = F.sec === s.key, c = base.filter(s.test).length;
+        return h('button', { type: 'button', role: 'tab', id: 'tkSec-' + s.key, class: 'tk-sec sec-' + s.key + (on ? ' on' : ''), 'aria-selected': String(on), onclick: () => set('sec')(s.key) },
+          h('span', { text: s.label }), h('span', { class: 'tk-sec-n', text: String(c) }));
+      })),
+      h('div', { class: 'tk-tools' },
+        h('div', { class: 'tb-search tk-search' }, h('span', { html: A.ICON.search || '', style: 'display:contents' }), search),
+        h('button', { type: 'button', id: 'tkAreas', class: 'chip-toggle' + (ui.areas ? ' on' : ''), 'aria-haspopup': 'dialog', 'aria-label': 'Filter by area', onclick: (e) => A.areaFilterPopover(e.currentTarget) },
+          h('span', { class: 'lbl', text: A.areaFilterText(), dir: 'auto' }), h('span', { class: 'caret', 'aria-hidden': 'true', text: '▼' })),
+        S.can('viewAllTickets') ? h('button', { type: 'button', class: 'chip-toggle', 'aria-pressed': String(F.mine), text: 'Assigned to me', onclick: () => set('mine')(!F.mine) }) : null,
+        select('tkPri', 'Priority', F.pri, [['', 'Any priority'], ...Object.entries(A.PRI).map(([k, p]) => [k, p.label])], set('pri')),
+        h('button', { type: 'button', id: 'tkMore', class: 'chip-toggle' + (n ? ' on' : ''), 'aria-haspopup': 'dialog', onclick: (e) => moreFilters(e.currentTarget) },
+          A.ico('filter'), 'More filters', n ? h('span', { class: 'count-badge', text: String(n) }) : null)));
     if (keep) { const el = document.getElementById(keep); if (el && box.contains(el)) { el.focus(); if (el.type === 'search') el.setSelectionRange(el.value.length, el.value.length); } }
   }
 
-  function renderChips() {
-    const nav = $('#maintChips');
-    const count = (aid) => tickets().filter((t) => isActive(t) && ((roomOf(t) || {}).areaId || t.areaId) === aid).length;
-    fill(nav,
-      h('button', { type: 'button', class: 'chip' + (!ui.areas ? ' active' : ''), 'aria-pressed': String(!ui.areas), onclick: () => A.setAreas(null) }, 'All areas'),
-      S.state.areas.map((a) => {
-        const on = !!ui.areas && ui.areas.has(a.id), n = count(a.id);
-        return h('button', { type: 'button', class: 'chip' + (on ? ' active' : ''), 'aria-pressed': String(on), onclick: () => A.toggleAreaChip(a.id) },
-          h('span', { class: 'dot-c', style: `background:${A.safeColor(a.color)}` }), h('span', { text: a.name, dir: 'auto' }), n ? h('span', { class: 'chip-n', text: String(n) }) : null);
-      }));
+  // The less-used filters live in one small panel.
+  function moreFilters(anchor) {
+    const set = (k) => (v) => { F[k] = v; saveF(); ext.renderMaint(); };
+    const people = S.can('viewAllTickets') ? [['', 'Anyone'], ['-', 'Unassigned'], ...assignable().map((u) => [u.uid, u.name || u.username])] : null;
+    const row = (label, el) => h('label', { class: 'mf-row' }, h('span', { text: label }), el);
+    const od = h('input', { type: 'checkbox', checked: F.overdue, onchange: (e) => set('overdue')(e.target.checked) });
+    A.openPopover(anchor, [
+      h('div', { class: 'pop-head' }, h('b', { text: 'More filters' }),
+        h('button', { type: 'button', class: 'link', text: 'Clear', onclick: () => { Object.assign(F, { cat: '', who: '', overdue: false, group: 'area', sort: 'priority' }); saveF(); A.closeMenu(true); ext.renderMaint(); } })),
+      h('div', { class: 'mf-body' },
+        row('Category', select('tkCat', 'Category', F.cat, [['', 'All categories'], ...S.CATEGORIES], set('cat'))),
+        people ? row('Assignee', select('tkWho', 'Assignee', F.who, people, set('who'))) : null,
+        row('Group by', select('tkGroup', 'Group by', F.group, [['area', 'Area'], ['status', 'Status'], ['assignee', 'Assignee'], ['category', 'Category'], ['room', 'Room'], ['none', 'No groups']], set('group'))),
+        row('Sort by', select('tkSort', 'Sort by', F.sort, [['priority', 'Priority'], ['due', 'Due date'], ['newest', 'Newest'], ['updated', 'Last update'], ['room', 'Room code']], set('sort'))),
+        h('label', { class: 'check' }, od, h('span', { text: 'Only overdue' }))),
+    ], 'pop mf-pop');
   }
+
+  // Areas are picked from one dropdown in the filter row (shared with the Report and the Map).
+  function renderChips() { fill($('#maintChips')); $('#maintChips').hidden = true; }
 
   function card(t) {
     const r = roomOf(t), a = areaOf(t);
     const od = isOverdue(t);
-    return h('button', { type: 'button', class: `mcard tcard ${t.priority}${od ? ' overdue' : ''}${isActive(t) ? '' : ' fixed'}`, onclick: () => openDetail(t.id), 'aria-label': `${t.number} ${t.title}, ${STATUS[t.status]}` },
+    const code = r ? A.roomCode(r) : '';
+    return h('button', { type: 'button', class: `mcard tcard ${t.priority}${od ? ' overdue' : ''}${isActive(t) ? '' : ' fixed'}`, onclick: () => openDetail(t.id), 'aria-label': `${A.ticketLabel(t)}, ${STATUS[t.status]}, ${t.number}` },
       h('div', { class: 'mcard-top' },
         h('div', { class: 't' },
-          h('div', { class: 'tnum', text: t.number }),
-          h('div', { class: 'mcard-name', text: t.title, dir: 'auto' })),
+          h('div', { class: 'tk-headline' },
+            h('span', { class: 'room-code' + (code ? '' : ' no-code'), text: A.ticketRoom(t), dir: 'auto' }),
+            h('span', { class: 'mcard-name', text: t.title, dir: 'auto' }))),
         h('div', { class: 'tchips' }, statusChip(t.status), priPill(t.priority), od ? overdueBadge() : null)),
       h('div', { class: 'mcard-sub' },
-        h('span', { text: (r ? r.name : 'Deleted room') + (a ? ' · ' + a.name : ''), dir: 'auto' }),
+        h('span', { class: 'area-tag' }, a ? h('i', { style: `background:${A.safeColor(a.color)}` }) : null, h('span', { text: [code && r ? r.name : '', a ? a.name : ''].filter(Boolean).join(' · ') || (r ? '' : 'Deleted room'), dir: 'auto' })),
         h('span', { text: CAT[t.category] }),
         h('span', { text: t.assignees.length ? '→ ' + t.assignees.map(userName).join(', ') : 'Unassigned', dir: 'auto' })),
-      h('div', { class: 'mcard-meta', text: [t.dueDate ? 'Due ' + fmtDay(t.dueDate) : '', t.plannedVisitDate ? 'Visit ' + fmtDay(t.plannedVisitDate) : '', t.requirements.length ? `${t.requirements.filter((x) => x.done).length}/${t.requirements.length} items` : '', 'Updated ' + fmtTime(t.updatedAt || t.createdAt)].filter(Boolean).join(' · ') }));
+      h('div', { class: 'mcard-meta' },
+        h('span', { class: 'tnum', text: t.number }),
+        h('span', { text: [t.dueDate ? 'Due ' + fmtDay(t.dueDate) : '', t.plannedVisitDate ? 'Visit ' + fmtDay(t.plannedVisitDate) : '', t.requirements.length ? `${t.requirements.filter((x) => x.done).length}/${t.requirements.length} items` : '', 'Updated ' + fmtTime(t.updatedAt || t.createdAt)].filter(Boolean).join(' · ') })));
   }
 
   function renderList(list) {
@@ -192,10 +222,12 @@
     }
     if (!list.length) {
       const none = !tickets().length;
+      const filtered = F.q || F.mine || F.pri || moreCount() || ui.areas;
+      const sec = secOf(F.sec).label.toLowerCase();
       fill(box, h('div', { class: 'maint-empty' }, A.illus(A.ILLUS_OK),
-        h('h3', { text: none ? 'No tickets yet' : 'Nothing matches' }),
-        h('p', { text: none ? (S.can('createTicket') ? 'Create a ticket from here, from a room’s menu in the Report, or from the map card.' : S.can('viewAllTickets') ? 'When someone reports a problem it will show up here.' : 'Tickets assigned to you will show up here.') : 'Try another filter or area.' }),
-        !none ? btn('Clear filters', 'tonal', () => { Object.assign(F, { show: 'active', mine: false, cat: '', pri: '', who: '', overdue: false, q: '' }); saveF(); A.setAreas(null); ext.renderMaint(); }) : null));
+        h('h3', { text: none ? 'No tickets yet' : filtered ? 'Nothing matches' : `No ${sec} tickets` }),
+        h('p', { text: none ? (S.can('createTicket') ? 'Create a ticket from here, from a room’s menu in the Report, or from the map card.' : S.can('viewAllTickets') ? 'When someone reports a problem it will show up here.' : 'Tickets assigned to you will show up here.') : filtered ? 'Try another filter or area.' : 'Tickets show up here when they reach this status.' }),
+        !none && filtered ? btn('Clear filters', 'tonal', () => { Object.assign(F, { mine: false, cat: '', pri: '', who: '', overdue: false, q: '', group: 'area', sort: 'priority' }); saveF(); A.setAreas(null); ext.renderMaint(); }) : null));
       return;
     }
     const groups = new Map();
@@ -234,7 +266,7 @@
     const s = h('select', { id: 'tkRoom', required: true },
       h('option', { value: '', text: 'Choose a room…' }),
       S.state.areas.map((a) => h('optgroup', { label: a.name },
-        S.state.locations.filter((l) => l.areaId === a.id).map((l) => h('option', { value: l.id, text: l.name, selected: l.id === current ? true : null })))));
+        S.state.locations.filter((l) => l.areaId === a.id).map((l) => h('option', { value: l.id, text: A.roomLabel(l), selected: l.id === current ? true : null })))));
     s.value = current || '';
     return s;
   }
@@ -309,7 +341,7 @@
     const boxes = { info: h('div', { class: 'tk-info' }), reqs: h('div', { class: 'tk-reqs' }), status: h('div', { class: 'tk-status' }), timeline: h('ol', { class: 'timeline', 'aria-label': 'History and comments' }), form: h('div', { class: 'tk-form' }) };
     D.boxes = boxes;
     openSheet({
-      title: t.number + ' · ' + t.title,
+      title: A.ticketLabel(t),
       body: [boxes.info, boxes.reqs, boxes.status, h('h3', { class: 'tk-h', text: 'Timeline' }), boxes.timeline, boxes.form],
       actions: [
         h('button', { type: 'button', class: 'btn ghost', onclick: () => printTicket(D.id) }, ico('print'), 'Print'),
@@ -334,9 +366,9 @@
     const r = roomOf(t), a = areaOf(t), rights = S.ticketRights(t);
     const row = (label, value, node) => (value || node ? h('div', { class: 'kv' }, h('span', { class: 'k', text: label }), node || h('span', { class: 'v', text: value, dir: 'auto' })) : null);
     fill(D.boxes.info,
-      h('div', { class: 'tchips' }, statusChip(t.status), priPill(t.priority), isOverdue(t) ? overdueBadge() : null, h('span', { class: 'st', text: CAT[t.category] })),
+      h('div', { class: 'tchips' }, h('span', { class: 'tnum', text: t.number }), statusChip(t.status), priPill(t.priority), isOverdue(t) ? overdueBadge() : null, h('span', { class: 'st', text: CAT[t.category] })),
       r ? h('div', { class: 'tk-room' },
-        h('button', { type: 'button', class: 'link', text: r.name + (a ? ' · ' + a.name : ''), onclick: () => { stopWatch(); closeSheet(); A.hasPoint(r) ? A.showOnMap(r.id) : A.showInReport(r.id); } }),
+        h('button', { type: 'button', class: 'link', text: A.roomLabel(r) + (a ? ' · ' + a.name : ''), onclick: () => { stopWatch(); closeSheet(); A.hasPoint(r) ? A.showOnMap(r.id) : A.showInReport(r.id); } }),
         r.address ? h('span', { class: 'muted', text: r.address, dir: 'auto' }) : null) : h('div', { class: 'muted', text: 'Room deleted' }),
       t.description ? h('p', { class: 'tk-desc', text: t.description, dir: 'auto' }) : null,
       h('div', { class: 'kvs' },
@@ -487,13 +519,13 @@
     const open = ext.openTickets(loc.id);
     const closed = tickets().filter((t) => t.roomId === loc.id && !isActive(t)).length;
     openMenu(anchor, [
-      { title: loc.name },
-      ...open.map((t) => ({ label: `${t.number} · ${t.title} (${STATUS[t.status]})`, onclick: () => openDetail(t.id) })),
+      { title: A.roomLabel(loc) },
+      ...open.map((t) => ({ label: `${A.ticketLabel(t)} (${STATUS[t.status]})`, onclick: () => openDetail(t.id) })),
       loc.maint ? { label: 'Old item: ' + loc.maint.issue, disabled: true, onclick: () => {} } : null,
       !open.length && !loc.maint ? { label: 'No open tickets', disabled: true, onclick: () => {} } : null,
       '-',
       S.can('createTicket') ? { label: 'New ticket…', onclick: () => ticketForm(null, loc) } : null,
-      open.length + closed ? { label: `All tickets for this room (${open.length + closed})`, onclick: () => { F.q = loc.name; F.show = 'all'; saveF(); A.setView('maintenance'); ext.renderMaint(); } } : null,
+      open.length + closed ? { label: `All tickets for this room (${open.length + closed})`, onclick: () => { F.q = A.roomCode(loc) || loc.name; F.sec = open.length ? 'open' : (SECTIONS.find((s) => tickets().some((t) => t.roomId === loc.id && s.test(t))) || SECTIONS[0]).key; saveF(); A.setView('maintenance'); ext.renderMaint(); } } : null,
     ]);
   };
   ext.placeSection = (loc) => {
@@ -502,7 +534,7 @@
     return h('div', { class: 'maint-banner', role: 'status' },
       h('div', { class: 'mb-top' }, ico('ticket', 'width:18px'), `Open tickets (${open.length + (loc.maint ? 1 : 0)})`),
       open.map((t) => h('button', { type: 'button', class: 'mb-ticket', onclick: () => openDetail(t.id) },
-        h('span', { class: 'tnum', text: t.number }), h('span', { class: 'mb-title', text: t.title, dir: 'auto' }), statusChip(t.status), priPill(t.priority), isOverdue(t) ? overdueBadge() : null)),
+        h('span', { class: 'room-code', text: A.ticketRoom(t), dir: 'auto' }), h('span', { class: 'mb-title', text: t.title, dir: 'auto' }), h('span', { class: 'tnum', text: t.number }), statusChip(t.status), priPill(t.priority), isOverdue(t) ? overdueBadge() : null)),
       loc.maint ? h('div', { class: 'mb-issue', text: 'Old item (not yet moved into tickets): ' + loc.maint.issue, dir: 'auto' }) : null);
   };
 
@@ -517,7 +549,7 @@
   }
   function printNodes(title, nodes) {
     const area = $('#printArea');
-    fill(area, h('header', { class: 'p-head' }, h('b', { text: 'DMZ Locations' }), h('span', { text: title }), h('span', { text: 'Printed ' + fmtTime(Date.now()) })), nodes);
+    fill(area, h('header', { class: 'p-head' }, h('b', { text: 'DMZ Projects' }), h('span', { text: title }), h('span', { text: 'Printed ' + fmtTime(Date.now()) })), nodes);
     document.body.classList.add('printing');
     const done = () => { document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); };
     window.addEventListener('afterprint', done);
@@ -532,9 +564,9 @@
     const kv = (k, v) => (v ? h('tr', {}, h('th', { text: k }), h('td', { text: v, dir: 'auto' })) : null);
     const signers = [...new Set([...t.assignees, ...(t.closedBy ? [t.closedBy] : [])])];
     printNodes(t.number, [
-      h('h1', { text: `${t.number} · ${t.title}`, dir: 'auto' }),
+      h('h1', { text: A.ticketLabel(t), dir: 'auto' }),
       h('table', { class: 'p-kv' },
-        kv('Room', r ? r.name : 'Deleted room'), kv('Area', a ? a.name : ''), kv('Written location', r && r.address),
+        kv('Ticket', t.number), kv('Room code', r && A.roomCode(r)), kv('Room', r ? r.name : 'Deleted room'), kv('Area', a ? a.name : ''), kv('Written location', r && r.address),
         kv('Coordinates', r && A.hasPoint(r) ? `${A.fmt(r.lat)}, ${A.fmt(r.lng)}` : ''),
         kv('Category', CAT[t.category]), kv('Priority', A.PRI[t.priority].label), kv('Status', STATUS[t.status]),
         kv('Assigned to', t.assignees.map(userName).join(', ')), kv('Due', fmtDay(t.dueDate)), kv('Planned visit', fmtDay(t.plannedVisitDate)),
@@ -557,8 +589,8 @@
     if (!S.can('export')) return toast('Your role cannot export.');
     const safe = (v) => { const s = String(v == null ? '' : v); return /^[=+@\t\r]/.test(s) || /^-[^\d.]/.test(s) ? "'" + s : s; };
     const esc = (v) => { const s = safe(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const head = ['Number', 'Title', 'Room', 'Area', 'Category', 'Priority', 'Status', 'Overdue', 'Assigned to', 'Due date', 'Planned visit', 'Requirements', 'Created', 'Updated', 'Closed', 'Description'];
-    const rows = list.map((t) => { const r = roomOf(t), a = areaOf(t); return [t.number, t.title, r ? r.name : '', a ? a.name : '', CAT[t.category], A.PRI[t.priority].label, STATUS[t.status], isOverdue(t) ? 'yes' : '', t.assignees.map(userName).join('; '), t.dueDate, t.plannedVisitDate, t.requirements.map((q) => `${q.done ? '[x]' : '[ ]'} ${q.text}${q.qty != null ? ' x' + q.qty : ''}`).join('; '), fmtTime(t.createdAt), fmtTime(t.updatedAt), fmtTime(t.closedAt), t.description]; });
+    const head = ['Room code', 'Problem', 'Ticket', 'Room', 'Area', 'Category', 'Priority', 'Status', 'Overdue', 'Assigned to', 'Due date', 'Planned visit', 'Requirements', 'Created', 'Updated', 'Closed', 'Description'];
+    const rows = list.map((t) => { const r = roomOf(t), a = areaOf(t); return [r ? A.roomCode(r) : '', t.title, t.number, r ? r.name : '', a ? a.name : '', CAT[t.category], A.PRI[t.priority].label, STATUS[t.status], isOverdue(t) ? 'yes' : '', t.assignees.map(userName).join('; '), t.dueDate, t.plannedVisitDate, t.requirements.map((q) => `${q.done ? '[x]' : '[ ]'} ${q.text}${q.qty != null ? ' x' + q.qty : ''}`).join('; '), fmtTime(t.createdAt), fmtTime(t.updatedAt), fmtTime(t.closedAt), t.description]; });
     const csv = '﻿' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
     A.download(`dmz-tickets-${A.today()}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   }
@@ -584,7 +616,7 @@
     const open = plan.filter((p) => !p.closed).length;
     const ok = await confirmSheet({
       title: 'Move old maintenance into tickets?',
-      message: `This creates ${A.plural(plan.length, 'ticket')} (${open} open, ${plan.length - open} closed with the fix as a comment) for ${A.plural(legacy.length, 'room')}. The old fields are cleared only after every ticket is saved. Download a backup first if you want a copy.`,
+      message: `This creates ${A.plural(plan.length, 'ticket')} (${open} open, ${plan.length - open} closed with the fix as a comment) for ${A.plural(legacy.length, 'room')}. The old fields are cleared only after every ticket is saved.`,
       confirmLabel: 'Move into tickets', danger: false,
     });
     if (!ok) return;

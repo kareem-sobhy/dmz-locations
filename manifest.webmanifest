@@ -1,7 +1,7 @@
 {
-  "name": "DMZ Locations",
-  "short_name": "DMZ Map",
-  "description": "DMZ project map: every area and location point in one place.",
+  "name": "DMZ Projects",
+  "short_name": "DMZ Projects",
+  "description": "DMZ Projects: rooms, tickets, maps and field routes for the DMZ team.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
