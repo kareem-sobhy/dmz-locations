@@ -439,7 +439,7 @@
     const all = [
       { key: '_seq', sort: (l) => (l.seq == null ? '' : l.seq), get: (l) => (l.seq == null ? '' : String(l.seq)) },
       { key: '_name', edit: 'text', required: true, get: (l) => l.name, set: (l, v) => ({ name: v }) },
-      { key: '_area', edit: 'area', get: (l) => (areaById(l.areaId) || {}).name || '' },
+      { key: '_area', act: true, click: areaCellMenu, get: (l) => (areaById(l.areaId) || {}).name || '' },
       { key: '_maint', act: true, click: maintCellClick, sort: (l) => topPriority(l) * 100 - ext.openTickets(l.id).length, get: (l) => [...ext.openTickets(l.id).map((t) => `${ticketLabel(t)} (${t.number})`), l.maint ? l.maint.issue : ''].filter(Boolean).join('; ') },
       { key: '_map', act: true, click: mapCellClick, sort: (l) => (hasPoint(l) ? 0 : 1), get: (l) => (hasPoint(l) ? `${fmt(l.lat)}, ${fmt(l.lng)}` : '') },
       { key: '_address', edit: 'text', get: (l) => l.address, set: (l, v) => ({ address: v }) },
@@ -502,7 +502,8 @@
         const a = areaById(l.areaId);
         if (a) td.append(h('span', { class: 'area-tag' }, h('i', { style: `background:${safeColor(a.color)}` }), h('span', { text: a.name, dir: 'auto' })));
         else { td.textContent = 'No area'; cls.push('empty'); }
-        if (a) td.title = a.name;
+        if (a) td.title = edit ? `${a.name} · click to change the area` : a.name;
+        cls.push('area-cell');
       } else if (c.key === '_maint') {
         const open = ext.openTickets(l.id);
         const n = open.length + (l.maint ? 1 : 0);
@@ -1103,6 +1104,24 @@
     } catch (e) { toast(writeError(e)); }
   }
   function maintCellClick(loc, cell) { ext.roomTicketsMenu(loc, cell); }
+  // Area cell: a dropdown of every area (with its colour) to move the room to another area.
+  function areaCellMenu(loc, cell) {
+    if (!Store.canEdit()) return;
+    const put = (id) => {
+      if (!id || id === loc.areaId) return;
+      const a = areaById(id);
+      Store.updateLocation(loc.id, { areaId: id }).then(() => toast(`Moved to ${a ? a.name : 'the new area'}`)).catch((e) => toast(writeError(e)));
+    };
+    openMenu(cell, [
+      { title: colLabel('_area') },
+      ...Store.state.areas.map((a) => ({
+        label: h('span', { class: 'area-tag' }, h('i', { style: `background:${safeColor(a.color)}` }), h('span', { text: a.name, dir: 'auto' })),
+        checked: a.id === loc.areaId, onclick: () => put(a.id),
+      })),
+      can('manageAreas') ? '-' : null,
+      can('manageAreas') ? { label: '+ New area…', onclick: () => areaForm(null, { onSaved: (id) => put(id) }) } : null,
+    ]);
+  }
   function mapCellClick(loc, cell) {
     const edit = Store.canEdit(), p = hasPoint(loc);
     if (!p && !edit) return;

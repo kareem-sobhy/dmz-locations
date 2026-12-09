@@ -1141,3 +1141,8 @@ body.gated { overflow: hidden; }
 @keyframes update-pulse { 50% { box-shadow: 0 0 0 6px rgba(79, 70, 229, .18), 0 4px 12px -2px rgba(79, 70, 229, .5); } }
 @keyframes update-spin { to { transform: rotate(360deg); } }
 @media (max-width: 420px) { .update-btn span { display: none; } .update-btn { width: 34px; padding: 0; justify-content: center; } }
+
+/* Area cell: click opens a dropdown of areas (editors) */
+.grid.editable td.area-cell { cursor: pointer; }
+.grid.editable td.area-cell::after { content: "▾"; float: right; margin-inline-start: 6px; font-size: 10px; color: var(--ink-3); opacity: 0; transition: opacity .15s; }
+.grid.editable td.area-cell:hover::after, .grid.editable td.area-cell.active::after { opacity: 1; }
